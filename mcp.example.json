@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "graphcraft": {
+      "command": "C:/path/to/graphcraft.exe",
+      "args": ["mcp"],
+      "description": "Create, format, cross-filter, audit and render GraphCraft visuals."
+    }
+  }
+}

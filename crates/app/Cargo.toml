@@ -1,0 +1,18 @@
+[package]
+name = "graphcraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GraphCraft desktop app (GPUI) and CLI"
+
+[dependencies]
+graphcraft-core = { path = "../core" }
+graphcraft-mcp = { path = "../mcp" }
+gpui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rfd = "0.18"
+
+[[bin]]
+name = "graphcraft"
+path = "src/main.rs"

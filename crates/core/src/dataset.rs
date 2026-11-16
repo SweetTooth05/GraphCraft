@@ -1,0 +1,986 @@
+//! Datasets, star-schema relationships and the built-in demo model.
+
+use crate::value::{DataType, Value, parse_date};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+
+/// A field is always qualified, matching Power BI's `Table.Column` query refs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FieldRef {
+    pub table: String,
+    pub column: String,
+}
+
+impl FieldRef {
+    pub fn new(table: impl Into<String>, column: impl Into<String>) -> Self {
+        Self {
+            table: table.into(),
+            column: column.into(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let (t, c) = s.split_once('.')?;
+        Some(Self::new(t.trim(), c.trim()))
+    }
+
+    pub fn query_ref(&self) -> String {
+        format!("{}.{}", self.table, self.column)
+    }
+}
+
+impl fmt::Display for FieldRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.table, self.column)
+    }
+}
+
+impl Serialize for FieldRef {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.query_ref())
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        FieldRef::parse(&s).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "expected 'Table.Column' field reference, got {s:?}"
+            ))
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub data_type: DataType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Table {
+    pub name: String,
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl Table {
+    pub fn column_index(&self, column: &str) -> Option<usize> {
+        self.columns.iter().position(|c| c.name == column)
+    }
+
+    pub fn column(&self, column: &str) -> Option<&Column> {
+        self.columns.iter().find(|c| c.name == column)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn distinct_values(&self, column: &str, limit: usize) -> Vec<String> {
+        let Some(idx) = self.column_index(column) else {
+            return vec![];
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for row in &self.rows {
+            if let Some(v) = row.get(idx) {
+                if !v.is_null() {
+                    seen.insert(v.as_text());
+                }
+            }
+        }
+        seen.into_iter().take(limit).collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Relationship {
+    pub from_table: String,
+    pub from_column: String,
+    pub to_table: String,
+    pub to_column: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Dataset {
+    pub name: String,
+    pub tables: Vec<Table>,
+    #[serde(default)]
+    pub relationships: Vec<Relationship>,
+    #[serde(default)]
+    pub measures: Vec<Measure>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Measure {
+    /// Qualified display name, e.g. `Sales.Total Margin %`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub expr: MeasureExpr,
+}
+
+impl Measure {
+    pub fn table(&self) -> &str {
+        self.name.split_once('.').map(|(t, _)| t).unwrap_or("")
+    }
+    pub fn display(&self) -> &str {
+        self.name
+            .split_once('.')
+            .map(|(_, c)| c)
+            .unwrap_or(&self.name)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MeasureExpr {
+    Sum {
+        field: FieldRef,
+    },
+    Avg {
+        field: FieldRef,
+    },
+    Min {
+        field: FieldRef,
+    },
+    Max {
+        field: FieldRef,
+    },
+    Count {
+        field: FieldRef,
+    },
+    CountDistinct {
+        field: FieldRef,
+    },
+    Median {
+        field: FieldRef,
+    },
+    Ratio {
+        num: Box<MeasureExpr>,
+        den: Box<MeasureExpr>,
+    },
+    Difference {
+        a: Box<MeasureExpr>,
+        b: Box<MeasureExpr>,
+    },
+}
+
+impl MeasureExpr {
+    pub fn dependencies(&self, out: &mut Vec<FieldRef>) {
+        match self {
+            MeasureExpr::Sum { field }
+            | MeasureExpr::Avg { field }
+            | MeasureExpr::Min { field }
+            | MeasureExpr::Max { field }
+            | MeasureExpr::Count { field }
+            | MeasureExpr::CountDistinct { field }
+            | MeasureExpr::Median { field } => out.push(field.clone()),
+            MeasureExpr::Ratio { num, den } => {
+                num.dependencies(out);
+                den.dependencies(out);
+            }
+            MeasureExpr::Difference { a, b } => {
+                a.dependencies(out);
+                b.dependencies(out);
+            }
+        }
+    }
+}
+
+impl Dataset {
+    pub fn table(&self, name: &str) -> Option<&Table> {
+        self.tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn column(&self, field: &FieldRef) -> Option<&Column> {
+        self.table(&field.table)?.column(&field.column)
+    }
+
+    pub fn measure(&self, name: &str) -> Option<&Measure> {
+        self.measures
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name) || m.display().eq_ignore_ascii_case(name))
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.tables.iter().map(|t| t.rows.len()).max().unwrap_or(0)
+    }
+
+    pub fn fields(&self) -> impl Iterator<Item = (&Table, &Column)> {
+        self.tables
+            .iter()
+            .flat_map(|t| t.columns.iter().map(move |c| (t, c)))
+    }
+
+    /// Relationship-aware join. Starts from the table that is related to all
+    /// the other referenced tables and left-joins the rest through declared
+    /// relationships (like a Power BI star schema).
+    pub fn joined(&self, needed: &[FieldRef]) -> Result<JoinedTable, String> {
+        let mut tables: Vec<String> = Vec::new();
+        for f in needed {
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(&f.table)) {
+                tables.push(f.table.clone());
+            }
+        }
+        if tables.is_empty() {
+            return Err("query references no fields".into());
+        }
+        let base = self.pick_base(&tables)?;
+        let mut order = vec![base.clone()];
+        let mut remaining: Vec<String> = tables
+            .iter()
+            .filter(|t| !t.eq_ignore_ascii_case(&base))
+            .cloned()
+            .collect();
+        // Greedy BFS over relationships.
+        while !remaining.is_empty() {
+            let mut progressed = false;
+            for candidate in remaining.clone() {
+                if order
+                    .iter()
+                    .any(|t| self.relationship_between(t, &candidate).is_some())
+                {
+                    order.push(candidate.clone());
+                    remaining.retain(|t| !t.eq_ignore_ascii_case(&candidate));
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                return Err(format!(
+                    "no relationship path from '{}' to [{}]",
+                    base,
+                    remaining.join(", ")
+                ));
+            }
+        }
+
+        let start = self.table(&order[0]).ok_or("base table missing")?;
+        let mut rows: Vec<Vec<Value>> = start.rows.clone();
+
+        // Physical row layout of the joined table, in join order.
+        let mut full: Vec<FieldRef> = Vec::new();
+        for t in &order {
+            let table = self.table(t).ok_or("table missing")?;
+            for c in &table.columns {
+                full.push(FieldRef::new(&table.name, &c.name));
+            }
+        }
+        let offset_of = |f: &FieldRef| {
+            full.iter().position(|x| {
+                x.table.eq_ignore_ascii_case(&f.table) && x.column.eq_ignore_ascii_case(&f.column)
+            })
+        };
+
+        for next in &order[1..] {
+            let right = self.table(next).ok_or("table missing")?;
+            let Some(rel) = self.relationship_between(&order[0], next).or_else(|| {
+                order
+                    .iter()
+                    .find_map(|t| self.relationship_between(t, next))
+            }) else {
+                return Err(format!("no relationship for table '{next}'"));
+            };
+            let (left_field, right_field) = if rel.from_table == *next {
+                (
+                    FieldRef::new(&rel.to_table, &rel.to_column),
+                    FieldRef::new(&rel.from_table, &rel.from_column),
+                )
+            } else {
+                (
+                    FieldRef::new(&rel.from_table, &rel.from_column),
+                    FieldRef::new(&rel.to_table, &rel.to_column),
+                )
+            };
+            let Some(left_idx) = offset_of(&left_field) else {
+                return Err(format!("join key {left_field} is not in the joined rows"));
+            };
+            let Some(right_idx) = right.column_index(&right_field.column) else {
+                return Err(format!("join key {right_field} is missing"));
+            };
+            let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, row) in right.rows.iter().enumerate() {
+                if let Some(v) = row.get(right_idx) {
+                    index.entry(v.key()).or_default().push(i);
+                }
+            }
+            let mut new_rows = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let matches = row
+                    .get(left_idx)
+                    .and_then(|v| index.get(&v.key()))
+                    .cloned()
+                    .unwrap_or_default();
+                if matches.is_empty() {
+                    let mut out = row.clone();
+                    out.extend(std::iter::repeat(Value::Null).take(right.columns.len()));
+                    new_rows.push(out);
+                } else {
+                    for m in matches {
+                        let mut out = row.clone();
+                        out.extend(right.rows[m].clone());
+                        new_rows.push(out);
+                    }
+                }
+            }
+            rows = new_rows;
+        }
+
+        // Project only the columns we were asked for, preserving order.
+        let mut projected_cols = Vec::with_capacity(needed.len());
+        let mut projected_rows = Vec::with_capacity(rows.len());
+        for f in needed {
+            let Some(idx) = offset_of(f) else {
+                return Err(format!("field {f} is not available after join"));
+            };
+            let col = self
+                .column(f)
+                .ok_or_else(|| format!("unknown column {f}"))?;
+            projected_cols.push((f.clone(), col.data_type, col.format.clone()));
+            let _ = idx;
+        }
+        for row in &rows {
+            let mut out = Vec::new();
+            for f in needed {
+                let idx =
+                    offset_of(f).ok_or_else(|| format!("field {f} is not available after join"))?;
+                out.push(row.get(idx).cloned().unwrap_or(Value::Null));
+            }
+            projected_rows.push(out);
+        }
+        Ok(JoinedTable {
+            columns: projected_cols,
+            rows: projected_rows,
+        })
+    }
+
+    fn pick_base(&self, tables: &[String]) -> Result<String, String> {
+        if tables.len() == 1 {
+            return Ok(tables[0].clone());
+        }
+        for candidate in tables {
+            let all_related = tables.iter().all(|other| {
+                other == candidate || self.relationship_between(candidate, other).is_some()
+            });
+            if all_related {
+                return Ok(candidate.clone());
+            }
+        }
+        Err(format!(
+            "tables [{}] are not connected by relationships",
+            tables.join(", ")
+        ))
+    }
+
+    pub fn relationship_between(&self, a: &str, b: &str) -> Option<Relationship> {
+        self.relationships
+            .iter()
+            .find(|r| {
+                (r.from_table.eq_ignore_ascii_case(a) && r.to_table.eq_ignore_ascii_case(b))
+                    || (r.from_table.eq_ignore_ascii_case(b) && r.to_table.eq_ignore_ascii_case(a))
+            })
+            .cloned()
+    }
+
+    pub fn from_csv(path: &Path, name: &str) -> Result<Self, String> {
+        let mut rdr = csv::ReaderBuilder::new()
+            .has_headers(true)
+            .flexible(true)
+            .from_path(path)
+            .map_err(|e| format!("open {}: {e}", path.display()))?;
+        let headers: Vec<String> = rdr
+            .headers()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|h| h.trim().to_string())
+            .collect();
+        let mut raw: Vec<Vec<String>> = Vec::new();
+        for rec in rdr.records().take(200_000) {
+            let rec = rec.map_err(|e| e.to_string())?;
+            let mut row: Vec<String> = rec.iter().map(|s| s.trim().to_string()).collect();
+            row.resize(headers.len(), String::new());
+            raw.push(row);
+        }
+        let mut columns = Vec::new();
+        for (i, h) in headers.iter().enumerate() {
+            let dtype;
+            let mut seen = false;
+            let mut has_decimal = false;
+            let mut has_bool = false;
+            let mut has_date = false;
+            let mut all_dates = true;
+            let mut all_ints = true;
+            for row in raw.iter().take(500) {
+                let s = row.get(i).map(|s| s.as_str()).unwrap_or("");
+                if s.is_empty() {
+                    continue;
+                }
+                seen = true;
+                if parse_date(s).is_some() {
+                    has_date = true;
+                } else {
+                    all_dates = false;
+                }
+                if let Ok(v) = s.parse::<f64>() {
+                    if v.fract() != 0.0 {
+                        has_decimal = true;
+                        all_ints = false;
+                    }
+                } else {
+                    all_ints = false;
+                }
+                if matches!(s.to_lowercase().as_str(), "true" | "false" | "yes" | "no") {
+                    has_bool = true;
+                }
+            }
+            if !seen {
+                dtype = DataType::Text;
+            } else if all_dates && has_date {
+                dtype = DataType::Date;
+            } else if has_bool && !all_ints {
+                dtype = DataType::Boolean;
+            } else if all_ints {
+                dtype = DataType::Integer;
+            } else if has_decimal {
+                dtype = DataType::Decimal;
+            } else {
+                dtype = DataType::Text;
+            }
+            columns.push(Column {
+                name: h.clone(),
+                data_type: dtype,
+                format: None,
+                description: None,
+                hidden: false,
+            });
+        }
+        let mut rows = Vec::with_capacity(raw.len());
+        for r in raw {
+            let mut row = Vec::with_capacity(r.len());
+            for (i, s) in r.iter().enumerate() {
+                let dt = columns[i].data_type;
+                let v = if s.is_empty() {
+                    Value::Null
+                } else {
+                    match dt {
+                        DataType::Integer => s
+                            .parse::<f64>()
+                            .map(Value::Number)
+                            .unwrap_or_else(|_| Value::Text(s.clone())),
+                        DataType::Decimal => s
+                            .parse::<f64>()
+                            .map(Value::Number)
+                            .unwrap_or_else(|_| Value::Text(s.clone())),
+                        DataType::Boolean => match s.to_lowercase().as_str() {
+                            "true" | "yes" | "1" => Value::Bool(true),
+                            "false" | "no" | "0" => Value::Bool(false),
+                            _ => Value::Text(s.clone()),
+                        },
+                        DataType::Date | DataType::DateTime => parse_date(s)
+                            .map(|(ms, _)| Value::Date(ms))
+                            .unwrap_or_else(|| Value::Text(s.clone())),
+                        DataType::Text => Value::Text(s.clone()),
+                    }
+                };
+                row.push(v);
+            }
+            rows.push(row);
+        }
+        Ok(Dataset {
+            name: name.to_string(),
+            tables: vec![Table {
+                name: name.to_string(),
+                columns,
+                rows,
+            }],
+            relationships: vec![],
+            measures: vec![],
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct JoinedTable {
+    pub columns: Vec<(FieldRef, DataType, Option<String>)>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl JoinedTable {
+    pub fn index_of(&self, field: &FieldRef) -> Option<usize> {
+        self.columns.iter().position(|(f, _, _)| f == field)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Demo model
+// ---------------------------------------------------------------------------
+
+pub fn demo_dataset() -> Dataset {
+    // Small deterministic LCG so the demo data is stable across runs.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as f64 / (1u64 << 31) as f64
+    };
+
+    let products: &[(&str, &str, &str, f64)] = &[
+        ("Aurora", "Hardware", "Sensor Kit", 420.0),
+        ("Aurora", "Hardware", "Gateway", 780.0),
+        ("Aurora", "Hardware", "Edge Hub", 1240.0),
+        ("Meridian", "Software", "Analytics Seat", 210.0),
+        ("Meridian", "Software", "Automation Pack", 640.0),
+        ("Meridian", "Software", "Data Connector", 180.0),
+        ("Kestrel", "Services", "Onboarding", 2600.0),
+        ("Kestrel", "Services", "Support Plan", 1450.0),
+        ("Kestrel", "Services", "Workshop", 3200.0),
+        ("Nimbus", "Hardware", "Drone Unit", 5200.0),
+        ("Nimbus", "Hardware", "Battery Pack", 360.0),
+        ("Nimbus", "Software", "Fleet Console", 930.0),
+    ];
+    let territories: &[(&str, &str, &str)] = &[
+        ("Europe", "Germany", "EMEA"),
+        ("Europe", "France", "EMEA"),
+        ("Europe", "United Kingdom", "EMEA"),
+        ("North America", "United States", "AMER"),
+        ("North America", "Canada", "AMER"),
+        ("Asia Pacific", "Japan", "APAC"),
+        ("Asia Pacific", "Australia", "APAC"),
+        ("Latin America", "Brazil", "LATAM"),
+    ];
+
+    let mut product_rows = Vec::new();
+    let product_columns = vec![
+        Column {
+            name: "Product Key".into(),
+            data_type: DataType::Integer,
+            format: None,
+            description: Some("Surrogate key".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Product Category".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: Some("Hardware / Software / Services".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Product Subcategory".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Product".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "List Price".into(),
+            data_type: DataType::Decimal,
+            format: Some("\\$#,0".into()),
+            description: Some("Catalog price per unit".into()),
+            hidden: false,
+        },
+    ];
+    for (i, (cat, sub, product, price)) in products.iter().enumerate() {
+        product_rows.push(vec![
+            Value::Number((i + 1) as f64),
+            Value::Text(cat.to_string()),
+            Value::Text(sub.to_string()),
+            Value::Text(product.to_string()),
+            Value::Number(*price),
+        ]);
+    }
+
+    let mut territory_rows = Vec::new();
+    let territory_columns = vec![
+        Column {
+            name: "Territory Key".into(),
+            data_type: DataType::Integer,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Continent".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: Some("Sales territory continent".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Country".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: Some("Sales territory country".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Region".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+    ];
+    for (i, (continent, country, region)) in territories.iter().enumerate() {
+        territory_rows.push(vec![
+            Value::Number((i + 1) as f64),
+            Value::Text(continent.to_string()),
+            Value::Text(country.to_string()),
+            Value::Text(region.to_string()),
+        ]);
+    }
+
+    // Calendar: two full years.
+    let calendar_columns = vec![
+        Column {
+            name: "Date".into(),
+            data_type: DataType::Date,
+            format: Some("yyyy-MM-dd".into()),
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Year".into(),
+            data_type: DataType::Integer,
+            format: Some("#,0".into()),
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Quarter".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Month".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: Some("Month name, chronological order".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Month Index".into(),
+            data_type: DataType::Integer,
+            format: None,
+            description: Some("1-12, used to sort months chronologically".into()),
+            hidden: false,
+        },
+    ];
+    let mut calendar_rows = Vec::new();
+    let month_names = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // A daily date dimension, the way Power BI relates a fact table to a
+    // calendar table. Month-level rows would only match day-1 facts.
+    let mut day = chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+    let end = chrono::NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+    while day <= end {
+        let ms = day
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        use chrono::Datelike;
+        let m = day.month();
+        calendar_rows.push(vec![
+            Value::Date(ms),
+            Value::Number(day.year() as f64),
+            Value::Text(format!("Q{}", (m - 1) / 3 + 1)),
+            Value::Text(month_names[(m - 1) as usize].to_string()),
+            Value::Number(m as f64),
+        ]);
+        day = day.succ_opt().unwrap();
+    }
+
+    let sales_columns = vec![
+        Column {
+            name: "Order Id".into(),
+            data_type: DataType::Text,
+            format: None,
+            description: Some("Line item identifier".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Order Date".into(),
+            data_type: DataType::Date,
+            format: Some("yyyy-MM-dd".into()),
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Product Key".into(),
+            data_type: DataType::Integer,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Territory Key".into(),
+            data_type: DataType::Integer,
+            format: None,
+            description: None,
+            hidden: false,
+        },
+        Column {
+            name: "Order Quantity".into(),
+            data_type: DataType::Integer,
+            format: Some("#,0".into()),
+            description: Some("Units per line item".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Total Sales".into(),
+            data_type: DataType::Decimal,
+            format: Some("\\$#,0".into()),
+            description: Some("Net revenue for the line item".into()),
+            hidden: false,
+        },
+        Column {
+            name: "Total Cost".into(),
+            data_type: DataType::Decimal,
+            format: Some("\\$#,0".into()),
+            description: Some("Cost of goods for the line item".into()),
+            hidden: false,
+        },
+    ];
+
+    let mut sales_rows: Vec<Vec<Value>> = Vec::new();
+    let mut order_no = 1u32;
+    for year in [2023, 2024] {
+        for month in 1..=12u32 {
+            let season = 1.0 + 0.18 * (((month as f64) - 4.0) / 6.0).sin();
+            let growth = if year == 2024 { 1.16 } else { 1.0 };
+            for (ti, _) in territories.iter().enumerate() {
+                for (pi, (_, _, _, price)) in products.iter().enumerate() {
+                    let lines = if next() > 0.42 { 2 } else { 1 };
+                    for _ in 0..lines {
+                        let qty = 1.0 + (next() * 18.0).floor();
+                        let discount = 0.86 + next() * 0.16;
+                        let revenue = price * qty * discount * season * growth;
+                        let cost = revenue * (0.52 + next() * 0.16);
+                        let day = 1 + (next() * 27.0) as u32;
+                        let date = chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap();
+                        let ms = date
+                            .and_hms_opt(0, 0, 0)
+                            .unwrap()
+                            .and_utc()
+                            .timestamp_millis();
+                        sales_rows.push(vec![
+                            Value::Text(format!("SO-{order_no:06}")),
+                            Value::Date(ms),
+                            Value::Number((pi + 1) as f64),
+                            Value::Number((ti + 1) as f64),
+                            Value::Number(qty),
+                            Value::Number((revenue * 100.0).round() / 100.0),
+                            Value::Number((cost * 100.0).round() / 100.0),
+                        ]);
+                        order_no += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let sales = Table {
+        name: "Sales".into(),
+        columns: sales_columns,
+        rows: sales_rows,
+    };
+    let product = Table {
+        name: "Product".into(),
+        columns: product_columns,
+        rows: product_rows,
+    };
+    let territory = Table {
+        name: "Territory".into(),
+        columns: territory_columns,
+        rows: territory_rows,
+    };
+    let calendar = Table {
+        name: "Calendar".into(),
+        columns: calendar_columns,
+        rows: calendar_rows,
+    };
+
+    let measures = vec![
+        Measure {
+            name: "Sales.Total Sales".into(),
+            description: Some("Sum of line-item revenue".into()),
+            format: Some("\\$#,0".into()),
+            expr: MeasureExpr::Sum {
+                field: FieldRef::new("Sales", "Total Sales"),
+            },
+        },
+        Measure {
+            name: "Sales.Total Cost".into(),
+            description: Some("Sum of line-item cost".into()),
+            format: Some("\\$#,0".into()),
+            expr: MeasureExpr::Sum {
+                field: FieldRef::new("Sales", "Total Cost"),
+            },
+        },
+        Measure {
+            name: "Sales.Total Margin".into(),
+            description: Some("Revenue minus cost".into()),
+            format: Some("\\$#,0".into()),
+            expr: MeasureExpr::Difference {
+                a: Box::new(MeasureExpr::Sum {
+                    field: FieldRef::new("Sales", "Total Sales"),
+                }),
+                b: Box::new(MeasureExpr::Sum {
+                    field: FieldRef::new("Sales", "Total Cost"),
+                }),
+            },
+        },
+        Measure {
+            name: "Sales.Total Margin %".into(),
+            description: Some("Margin as a percentage of revenue".into()),
+            format: Some("0.00%".into()),
+            expr: MeasureExpr::Ratio {
+                num: Box::new(MeasureExpr::Difference {
+                    a: Box::new(MeasureExpr::Sum {
+                        field: FieldRef::new("Sales", "Total Sales"),
+                    }),
+                    b: Box::new(MeasureExpr::Sum {
+                        field: FieldRef::new("Sales", "Total Cost"),
+                    }),
+                }),
+                den: Box::new(MeasureExpr::Sum {
+                    field: FieldRef::new("Sales", "Total Sales"),
+                }),
+            },
+        },
+        Measure {
+            name: "Sales.Order Quantity".into(),
+            description: Some("Units sold".into()),
+            format: Some("#,0".into()),
+            expr: MeasureExpr::Sum {
+                field: FieldRef::new("Sales", "Order Quantity"),
+            },
+        },
+        Measure {
+            name: "Sales.Avg Order Value".into(),
+            description: Some("Revenue divided by distinct orders".into()),
+            format: Some("\\$#,0".into()),
+            expr: MeasureExpr::Ratio {
+                num: Box::new(MeasureExpr::Sum {
+                    field: FieldRef::new("Sales", "Total Sales"),
+                }),
+                den: Box::new(MeasureExpr::CountDistinct {
+                    field: FieldRef::new("Sales", "Order Id"),
+                }),
+            },
+        },
+    ];
+
+    Dataset {
+        name: "Contoso Sales".into(),
+        tables: vec![sales, product, territory, calendar],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "Product Key".into(),
+                to_table: "Product".into(),
+                to_column: "Product Key".into(),
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "Territory Key".into(),
+                to_table: "Territory".into(),
+                to_column: "Territory Key".into(),
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "Order Date".into(),
+                to_table: "Calendar".into(),
+                to_column: "Date".into(),
+            },
+        ],
+        measures,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_dataset_shape() {
+        let ds = demo_dataset();
+        assert_eq!(ds.tables.len(), 4);
+        assert!(ds.table("Sales").unwrap().row_count() > 2000);
+        assert_eq!(ds.table("Product").unwrap().row_count(), 12);
+        assert_eq!(ds.table("Territory").unwrap().row_count(), 8);
+    }
+
+    #[test]
+    fn joins_across_relationships() {
+        let ds = demo_dataset();
+        let joined = ds
+            .joined(&[
+                FieldRef::new("Territory", "Continent"),
+                FieldRef::new("Sales", "Total Sales"),
+            ])
+            .unwrap();
+        assert_eq!(joined.columns.len(), 2);
+        assert_eq!(joined.rows.len(), ds.table("Sales").unwrap().rows.len());
+        let idx = joined
+            .index_of(&FieldRef::new("Territory", "Continent"))
+            .unwrap();
+        assert!(joined.rows.iter().all(|r| !r[idx].is_null()));
+    }
+
+    #[test]
+    fn joins_three_tables() {
+        let ds = demo_dataset();
+        let joined = ds
+            .joined(&[
+                FieldRef::new("Product", "Product Category"),
+                FieldRef::new("Calendar", "Year"),
+                FieldRef::new("Sales", "Total Sales"),
+            ])
+            .unwrap();
+        assert_eq!(joined.columns.len(), 3);
+        assert_eq!(joined.rows.len(), ds.table("Sales").unwrap().rows.len());
+    }
+
+    #[test]
+    fn csv_roundtrip() {
+        let dir = std::env::temp_dir().join("graphcraft-csv-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.csv");
+        std::fs::write(
+            &path,
+            "region,units,revenue\nNorth,4,1200.50\nSouth,2,900\n",
+        )
+        .unwrap();
+        let ds = Dataset::from_csv(&path, "Sample").unwrap();
+        assert_eq!(ds.tables[0].columns[1].data_type, DataType::Integer);
+        assert_eq!(ds.tables[0].columns[2].data_type, DataType::Decimal);
+        assert_eq!(ds.tables[0].rows.len(), 2);
+    }
+}

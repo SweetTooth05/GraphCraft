@@ -1,0 +1,17 @@
+[package]
+name = "graphcraft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Data engine, visual model, scene renderer and MCP tool surface for GraphCraft"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+csv = { workspace = true }
+resvg = "0.50"
+usvg = "0.50"
+tiny-skia = "0.12"
+fontdb = "0.24"
+base64 = "0.22"

@@ -1,0 +1,520 @@
+﻿{
+ "section": "Overview",
+ "visual": {
+  "x": 570,
+  "y": 115,
+  "z": 0,
+  "width": 500,
+  "height": 250,
+  "config": {
+   "name": "34861a44947ddc91b9f9",
+   "layouts": [
+    {
+     "id": 0,
+     "position": {
+      "x": 570,
+      "y": 115,
+      "z": 0,
+      "width": 500,
+      "height": 250,
+      "tabOrder": 6125
+     }
+    }
+   ],
+   "singleVisual": {
+    "visualType": "clusteredColumnChart",
+    "projections": {
+     "Category": [
+      {
+       "queryRef": "Sales Territory.Sales Territory Continent",
+       "active": true
+      }
+     ],
+     "Y": [
+      {
+       "queryRef": "Sales.Total Sales"
+      }
+     ]
+    },
+    "prototypeQuery": {
+     "Version": 2,
+     "From": [
+      {
+       "Name": "s",
+       "Entity": "Sales Territory",
+       "Type": 0
+      },
+      {
+       "Name": "s1",
+       "Entity": "Sales",
+       "Type": 0
+      }
+     ],
+     "Select": [
+      {
+       "GroupRef": {
+        "Expression": {
+         "SourceRef": {
+          "Source": "s"
+         }
+        },
+        "Property": "Sales Territory Continent",
+        "GroupedColumns": [
+         {
+          "Column": {
+           "Expression": {
+            "SourceRef": {
+             "Source": "s"
+            }
+           },
+           "Property": "Sales Territory Country"
+          }
+         }
+        ]
+       },
+       "Name": "Sales Territory.Sales Territory Continent",
+       "NativeReferenceName": "Sales Territory Continent"
+      },
+      {
+       "Measure": {
+        "Expression": {
+         "SourceRef": {
+          "Source": "s1"
+         }
+        },
+        "Property": "Total Sales"
+       },
+       "Name": "Sales.Total Sales",
+       "NativeReferenceName": "Total Sales"
+      }
+     ],
+     "OrderBy": [
+      {
+       "Direction": 1,
+       "Expression": {
+        "Measure": {
+         "Expression": {
+          "SourceRef": {
+           "Source": "s1"
+          }
+         },
+         "Property": "Total Sales"
+        }
+       }
+      }
+     ]
+    },
+    "drillFilterOtherVisuals": true,
+    "objects": {
+     "categoryAxis": [
+      {
+       "properties": {
+        "showAxisTitle": {
+         "expr": {
+          "Literal": {
+           "Value": "false"
+          }
+         }
+        }
+       }
+      }
+     ],
+     "valueAxis": [
+      {
+       "properties": {
+        "start": {
+         "expr": {
+          "Literal": {
+           "Value": "0D"
+          }
+         }
+        },
+        "end": {
+         "expr": {
+          "Literal": {
+           "Value": "15000000D"
+          }
+         }
+        },
+        "showAxisTitle": {
+         "expr": {
+          "Literal": {
+           "Value": "false"
+          }
+         }
+        }
+       }
+      }
+     ],
+     "labels": [
+      {
+       "properties": {
+        "show": {
+         "expr": {
+          "Literal": {
+           "Value": "true"
+          }
+         }
+        },
+        "labelPosition": {
+         "expr": {
+          "Literal": {
+           "Value": "'InsideEnd'"
+          }
+         }
+        },
+        "labelPrecision": {
+         "expr": {
+          "Literal": {
+           "Value": "1L"
+          }
+         }
+        }
+       }
+      }
+     ]
+    },
+    "vcObjects": {
+     "title": [
+      {
+       "properties": {
+        "text": {
+         "expr": {
+          "Literal": {
+           "Value": "'Total Sales by Continent'"
+          }
+         }
+        },
+        "bold": {
+         "expr": {
+          "Literal": {
+           "Value": "true"
+          }
+         }
+        }
+       }
+      }
+     ],
+     "visualTooltip": [
+      {
+       "properties": {
+        "section": {
+         "expr": {
+          "Literal": {
+           "Value": "'ReportSection8170e6a59e2c06e14012'"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "filters": [],
+  "tabOrder": 6125,
+  "query": {
+   "Commands": [
+    {
+     "SemanticQueryDataShapeCommand": {
+      "Query": {
+       "Version": 2,
+       "From": [
+        {
+         "Name": "s",
+         "Entity": "Sales Territory",
+         "Type": 0
+        },
+        {
+         "Name": "s1",
+         "Entity": "Sales",
+         "Type": 0
+        }
+       ],
+       "Select": [
+        {
+         "Column": {
+          "Expression": {
+           "SourceRef": {
+            "Source": "s"
+           }
+          },
+          "Property": "Sales Territory Continent"
+         },
+         "Name": "Sales Territory.Sales Territory Continent",
+         "NativeReferenceName": "Sales Territory Continent"
+        },
+        {
+         "Measure": {
+          "Expression": {
+           "SourceRef": {
+            "Source": "s1"
+           }
+          },
+          "Property": "Total Sales"
+         },
+         "Name": "Sales.Total Sales",
+         "NativeReferenceName": "Total Sales"
+        }
+       ],
+       "OrderBy": [
+        {
+         "Direction": 1,
+         "Expression": {
+          "Measure": {
+           "Expression": {
+            "SourceRef": {
+             "Source": "s1"
+            }
+           },
+           "Property": "Total Sales"
+          }
+         }
+        }
+       ]
+      },
+      "Binding": {
+       "Primary": {
+        "Groupings": [
+         {
+          "Projections": [
+           0,
+           1
+          ]
+         }
+        ]
+       },
+       "DataReduction": {
+        "DataVolume": 4,
+        "Primary": {
+         "Window": {
+          "Count": 1000
+         }
+        }
+       },
+       "Version": 1
+      },
+      "ExecutionMetricsKind": 1
+     }
+    }
+   ]
+  },
+  "dataTransforms": {
+   "objects": {
+    "categoryAxis": [
+     {
+      "properties": {
+       "showAxisTitle": {
+        "expr": {
+         "Literal": {
+          "Value": "false"
+         }
+        }
+       }
+      }
+     }
+    ],
+    "valueAxis": [
+     {
+      "properties": {
+       "start": {
+        "expr": {
+         "Literal": {
+          "Value": "0D"
+         }
+        }
+       },
+       "end": {
+        "expr": {
+         "Literal": {
+          "Value": "15000000D"
+         }
+        }
+       },
+       "showAxisTitle": {
+        "expr": {
+         "Literal": {
+          "Value": "false"
+         }
+        }
+       }
+      }
+     }
+    ],
+    "labels": [
+     {
+      "properties": {
+       "show": {
+        "expr": {
+         "Literal": {
+          "Value": "true"
+         }
+        }
+       },
+       "labelPosition": {
+        "expr": {
+         "Literal": {
+          "Value": "'InsideEnd'"
+         }
+        }
+       },
+       "labelPrecision": {
+        "expr": {
+         "Literal": {
+          "Value": "1L"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "projectionOrdering": {
+    "Category": [
+     0
+    ],
+    "Y": [
+     1
+    ]
+   },
+   "projectionActiveItems": {
+    "Category": [
+     {
+      "queryRef": "Sales Territory.Sales Territory Continent",
+      "suppressConcat": false
+     }
+    ]
+   },
+   "queryMetadata": {
+    "Select": [
+     {
+      "Restatement": "Sales Territory Continent",
+      "Name": "Sales Territory.Sales Territory Continent",
+      "Type": 2048
+     },
+     {
+      "Restatement": "Total Sales",
+      "Name": "Sales.Total Sales",
+      "Type": 1,
+      "Format": "\\$#,0.00;(\\$#,0.00);\\$#,0.00"
+     }
+    ],
+    "Filters": [
+     {
+      "type": 0,
+      "expression": {
+       "GroupRef": {
+        "Expression": {
+         "SourceRef": {
+          "Entity": "Sales Territory"
+         }
+        },
+        "Property": "Sales Territory Continent",
+        "GroupedColumns": [
+         {
+          "Column": {
+           "Expression": {
+            "SourceRef": {
+             "Entity": "Sales Territory"
+            }
+           },
+           "Property": "Sales Territory Country"
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "type": 2,
+      "expression": {
+       "Measure": {
+        "Expression": {
+         "SourceRef": {
+          "Entity": "Sales"
+         }
+        },
+        "Property": "Total Sales"
+       }
+      }
+     }
+    ]
+   },
+   "visualElements": [
+    {
+     "DataRoles": [
+      {
+       "Name": "Category",
+       "Projection": 0,
+       "isActive": true
+      },
+      {
+       "Name": "Y",
+       "Projection": 1,
+       "isActive": false
+      }
+     ]
+    }
+   ],
+   "selects": [
+    {
+     "displayName": "Sales Territory Continent",
+     "queryName": "Sales Territory.Sales Territory Continent",
+     "roles": {
+      "Category": true
+     },
+     "type": {
+      "category": null,
+      "underlyingType": 1
+     },
+     "expr": {
+      "GroupRef": {
+       "Expression": {
+        "SourceRef": {
+         "Entity": "Sales Territory"
+        }
+       },
+       "Property": "Sales Territory Continent",
+       "GroupedColumns": [
+        {
+         "Column": {
+          "Expression": {
+           "SourceRef": {
+            "Entity": "Sales Territory"
+           }
+          },
+          "Property": "Sales Territory Country"
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "displayName": "Total Sales",
+     "format": "\\$#,0.00;(\\$#,0.00);\\$#,0.00",
+     "queryName": "Sales.Total Sales",
+     "roles": {
+      "Y": true
+     },
+     "sort": 1,
+     "sortOrder": 0,
+     "type": {
+      "category": null,
+      "underlyingType": 258
+     },
+     "expr": {
+      "Measure": {
+       "Expression": {
+        "SourceRef": {
+         "Entity": "Sales"
+        }
+       },
+       "Property": "Total Sales"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

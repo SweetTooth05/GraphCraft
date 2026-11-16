@@ -1,0 +1,515 @@
+//! Workspace: datasets + dashboard + reversible action log.
+//!
+//! Every mutation goes through `apply`, which snapshots the dashboard, records
+//! who changed what and why, and bumps the revision. That is what makes an
+//! agent a first-class user: its edits are inspectable, attributable and
+//! undoable exactly like a human's.
+
+use crate::audit::{Finding, audit};
+use crate::dashboard::{Dashboard, Selection};
+use crate::dataset::{Dataset, FieldRef, demo_dataset};
+use crate::layout::{build_dashboard, build_visual};
+use crate::query::{DataView, MeasureRef};
+use crate::scene::Scene;
+use crate::theme::Theme;
+use crate::value::now_millis;
+use crate::visual::{Binding, Bound, Format, Role, Visual, VisualKind};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActionRecord {
+    pub seq: u64,
+    pub at: i64,
+    /// `human`, `agent` or `system`.
+    pub actor: String,
+    pub actor_name: String,
+    pub tool: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    pub revision: u64,
+    #[serde(default)]
+    pub undone: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Workspace {
+    pub name: String,
+    pub datasets: Vec<Dataset>,
+    pub active_dataset: usize,
+    pub dashboard: Dashboard,
+    #[serde(default)]
+    pub actions: Vec<ActionRecord>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(skip)]
+    undo_stack: Vec<(Dashboard, u64)>,
+    #[serde(skip)]
+    redo_stack: Vec<(Dashboard, u64)>,
+    #[serde(skip)]
+    next_seq: u64,
+    #[serde(skip)]
+    path: Option<String>,
+}
+
+impl Workspace {
+    pub fn demo() -> Workspace {
+        let ds = demo_dataset();
+        let dashboard = demo_dashboard();
+        Workspace {
+            name: "Contoso Sales".into(),
+            datasets: vec![ds],
+            active_dataset: 0,
+            dashboard,
+            actions: vec![ActionRecord {
+                seq: 1,
+                at: now_millis(),
+                actor: "system".into(),
+                actor_name: "GraphCraft".into(),
+                tool: "graphcraft_open_demo".into(),
+                summary: "Opened the Contoso Sales demo dashboard".into(),
+                rationale: Some("Starter dashboard shipped with the app".into()),
+                revision: 1,
+                undone: false,
+            }],
+            revision: 1,
+            created_at: now_millis(),
+            updated_at: now_millis(),
+            undo_stack: vec![],
+            redo_stack: vec![],
+            next_seq: 2,
+            path: None,
+        }
+    }
+
+    pub fn ds(&self) -> &Dataset {
+        &self.datasets[self.active_dataset.min(self.datasets.len() - 1)]
+    }
+
+    pub fn theme(&self) -> Theme {
+        Theme::named(&self.dashboard.theme)
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    pub fn set_path(&mut self, p: Option<String>) {
+        self.path = p;
+    }
+
+    /// Mutate the dashboard through the action log.
+    pub fn apply<F, T>(
+        &mut self,
+        actor: &str,
+        tool: &str,
+        summary: impl Into<String>,
+        rationale: Option<String>,
+        f: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(&mut Workspace) -> Result<T, String>,
+    {
+        let before = (self.dashboard.clone(), self.revision);
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > 100 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        let summary = summary.into();
+        let result = f(self)?;
+        self.revision += 1;
+        self.updated_at = now_millis();
+        self.actions.push(ActionRecord {
+            seq: self.next_seq,
+            at: now_millis(),
+            actor: actor.into(),
+            actor_name: if actor == "agent" {
+                "Agent".into()
+            } else if actor == "human" {
+                "You".into()
+            } else {
+                "System".into()
+            },
+            tool: tool.into(),
+            summary,
+            rationale,
+            revision: self.revision,
+            undone: false,
+        });
+        self.next_seq += 1;
+        Ok(result)
+    }
+
+    pub fn undo(&mut self) -> Result<String, String> {
+        let Some((prev, rev)) = self.undo_stack.pop() else {
+            return Err("nothing to undo".into());
+        };
+        self.redo_stack
+            .push((self.dashboard.clone(), self.revision));
+        let summary = self
+            .actions
+            .iter()
+            .rposition(|a| a.revision == self.revision && !a.undone)
+            .map(|i| {
+                self.actions[i].undone = true;
+                self.actions[i].summary.clone()
+            })
+            .unwrap_or_else(|| format!("revision {}", self.revision));
+        self.dashboard = prev;
+        self.revision = rev;
+        self.updated_at = now_millis();
+        Ok(format!("Undid: {summary}"))
+    }
+
+    pub fn redo(&mut self) -> Result<String, String> {
+        let Some((next, rev)) = self.redo_stack.pop() else {
+            return Err("nothing to redo".into());
+        };
+        self.undo_stack
+            .push((self.dashboard.clone(), self.revision));
+        self.dashboard = next;
+        self.revision = rev;
+        self.updated_at = now_millis();
+        Ok("Redo applied".into())
+    }
+
+    pub fn views(&self) -> Vec<(String, DataView)> {
+        let ds = self.ds();
+        let sel = self.dashboard.selection.as_ref();
+        self.dashboard
+            .visuals
+            .iter()
+            .filter_map(|v| v.data_view(ds, sel).ok().map(|dv| (v.id.clone(), dv)))
+            .collect()
+    }
+
+    pub fn view_map(&self) -> HashMap<String, DataView> {
+        self.views().into_iter().collect()
+    }
+
+    pub fn scene(&self, width: f32, height: f32) -> Scene {
+        let theme = self.theme();
+        let views = self.views();
+        build_dashboard(
+            &self.dashboard.visuals,
+            &views,
+            &theme,
+            width,
+            height,
+            &theme.background,
+        )
+    }
+
+    pub fn visual_scene(&self, id: &str, width: f32, height: f32) -> Result<Scene, String> {
+        let v = self
+            .dashboard
+            .get(id)
+            .ok_or_else(|| format!("no visual {id}"))?;
+        let dv = v
+            .data_view(self.ds(), self.dashboard.selection.as_ref())
+            .map_err(|e| format!("{e}"))?;
+        Ok(build_visual(v, &dv, &self.theme(), width, height))
+    }
+
+    pub fn audit(&self) -> Vec<Finding> {
+        audit(&self.dashboard, self.ds(), &self.view_map(), &self.theme())
+    }
+
+    pub fn set_selection(&mut self, sel: Option<Selection>) {
+        self.dashboard.selection = sel;
+        self.updated_at = now_millis();
+    }
+
+    pub fn save(&mut self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+        self.path = Some(path.to_string_lossy().to_string());
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Workspace, String> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let mut ws: Workspace = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
+        ws.path = Some(path.to_string_lossy().to_string());
+        if ws.next_seq == 0 {
+            ws.next_seq = ws.actions.iter().map(|a| a.seq).max().unwrap_or(1) + 1;
+        }
+        Ok(ws)
+    }
+}
+
+/// The starter dashboard, built with the same public model an agent uses.
+pub fn demo_dashboard() -> Dashboard {
+    let mut d = Dashboard {
+        name: "Sales overview".into(),
+        canvas_width: 1180.0,
+        canvas_height: 760.0,
+        theme: "powerbi".into(),
+        ..Default::default()
+    };
+
+    let mut add = |kind: VisualKind,
+                   title: &str,
+                   x: f32,
+                   y: f32,
+                   w: f32,
+                   h: f32,
+                   bindings: Vec<(Role, Bound)>,
+                   f: Option<Format>| {
+        let id = d.new_id();
+        d.visuals.push(Visual {
+            id,
+            kind,
+            title: title.into(),
+            bindings: bindings
+                .into_iter()
+                .map(|(role, bound)| Binding { role, bound })
+                .collect(),
+            format: f.unwrap_or_default(),
+            x,
+            y,
+            w,
+            h,
+            note: None,
+        });
+    };
+
+    let measure = |name: &str| Bound::Measure {
+        measure: MeasureRef::Named(name.into()),
+    };
+    let dim = |t: &str, c: &str| Bound::Field {
+        field: FieldRef::new(t, c),
+    };
+
+    add(
+        VisualKind::Kpi,
+        "Total sales",
+        16.0,
+        16.0,
+        250.0,
+        110.0,
+        vec![
+            (Role::Values, measure("Sales.Total Sales")),
+            (Role::Values, measure("Sales.Total Cost")),
+        ],
+        Some(Format {
+            show_title: true,
+            title: Some("Total sales".into()),
+            ..Default::default()
+        }),
+    );
+
+    add(
+        VisualKind::Card,
+        "Margin %",
+        282.0,
+        16.0,
+        250.0,
+        110.0,
+        vec![(Role::Values, measure("Sales.Total Margin %"))],
+        None,
+    );
+
+    add(
+        VisualKind::Line,
+        "Revenue by month",
+        548.0,
+        16.0,
+        616.0,
+        258.0,
+        vec![
+            (Role::Category, dim("Calendar", "Month")),
+            (Role::Series, dim("Calendar", "Year")),
+            (Role::Values, measure("Sales.Total Sales")),
+        ],
+        Some(Format {
+            sort: crate::visual::SortMode::CategoryAsc,
+            sort_by_field: Some(FieldRef::new("Calendar", "Month Index")),
+            legend: crate::visual::LegendPosition::Top,
+            show_points: false,
+            ..Default::default()
+        }),
+    );
+
+    add(
+        VisualKind::Column,
+        "Revenue by continent",
+        16.0,
+        142.0,
+        516.0,
+        258.0,
+        vec![
+            (Role::Category, dim("Territory", "Continent")),
+            (Role::Values, measure("Sales.Total Sales")),
+        ],
+        Some(Format {
+            data_labels: true,
+            legend: crate::visual::LegendPosition::None,
+            ..Default::default()
+        }),
+    );
+
+    add(
+        VisualKind::Bar,
+        "Top subcategories",
+        16.0,
+        416.0,
+        516.0,
+        328.0,
+        vec![
+            (Role::Category, dim("Product", "Product Subcategory")),
+            (Role::Values, measure("Sales.Total Sales")),
+        ],
+        Some(Format {
+            top_n: Some(9),
+            others: true,
+            legend: crate::visual::LegendPosition::None,
+            ..Default::default()
+        }),
+    );
+
+    add(
+        VisualKind::Donut,
+        "Mix by category",
+        540.0,
+        290.0,
+        256.0,
+        454.0,
+        vec![
+            (Role::Category, dim("Product", "Product Category")),
+            (Role::Values, measure("Sales.Total Sales")),
+        ],
+        Some(Format {
+            legend: crate::visual::LegendPosition::Right,
+            data_labels: true,
+            ..Default::default()
+        }),
+    );
+
+    add(
+        VisualKind::Table,
+        "Country detail",
+        812.0,
+        290.0,
+        352.0,
+        454.0,
+        vec![
+            (Role::Category, dim("Territory", "Country")),
+            (Role::Values, measure("Sales.Total Sales")),
+            (Role::Values, measure("Sales.Total Margin %")),
+            (Role::Values, measure("Sales.Order Quantity")),
+        ],
+        Some(Format {
+            sort: crate::visual::SortMode::ValueDesc,
+            ..Default::default()
+        }),
+    );
+
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_dashboard_renders_every_visual() {
+        let ws = Workspace::demo();
+        let views = ws.views();
+        assert_eq!(views.len(), ws.dashboard.visuals.len());
+        for (id, dv) in &views {
+            assert!(!dv.columns.is_empty(), "{id} has no columns");
+        }
+        let scene = ws.scene(1180.0, 760.0);
+        assert!(scene.items.len() > 50);
+        assert!(scene.hits.len() > 10);
+    }
+
+    #[test]
+    fn actions_are_undoable() {
+        let mut ws = Workspace::demo();
+        let before = ws.dashboard.visuals.len();
+        ws.apply(
+            "agent",
+            "graphcraft_delete_visual",
+            "Deleted v2",
+            None,
+            |w| {
+                w.dashboard.visuals.retain(|v| v.id != "v2");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), before - 1);
+        assert_eq!(ws.actions.last().unwrap().actor, "agent");
+        ws.undo().unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), before);
+        ws.redo().unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), before - 1);
+    }
+
+    #[test]
+    fn selection_cross_highlights() {
+        let mut ws = Workspace::demo();
+        let v = ws
+            .dashboard
+            .visuals
+            .iter()
+            .find(|v| v.kind == VisualKind::Column)
+            .unwrap()
+            .clone();
+        let sel = ws.dashboard.selection_for(&v, "Europe").unwrap();
+        ws.set_selection(Some(sel));
+        let views = ws.view_map();
+        // Every other visual receives highlights; the source keeps its totals.
+        let line = ws
+            .dashboard
+            .visuals
+            .iter()
+            .find(|x| x.kind == VisualKind::Line)
+            .unwrap();
+        let dv = views.get(&line.id).unwrap();
+        assert!(
+            dv.series
+                .iter()
+                .any(|s| s.highlights.iter().any(|h| h.is_some()))
+        );
+        let own = views.get(&v.id).unwrap();
+        assert!(own.series.iter().all(|s| s.highlights.is_empty()));
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let mut ws = Workspace::demo();
+        let dir = std::env::temp_dir().join("graphcraft-ws-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ws.json");
+        ws.save(&path).unwrap();
+        let ws2 = Workspace::load(&path).unwrap();
+        assert_eq!(ws2.dashboard.visuals.len(), ws.dashboard.visuals.len());
+        assert_eq!(ws2.datasets.len(), 1);
+        assert!(ws2.revision >= 1);
+    }
+
+    #[test]
+    fn demo_passes_its_own_geometry_checks() {
+        let ws = Workspace::demo();
+        let findings = ws.audit();
+        assert!(
+            !findings.iter().any(|f| f.code == "overlapping-visuals"),
+            "{findings:?}"
+        );
+        assert!(
+            !findings.iter().any(|f| f.code == "off-canvas"),
+            "{findings:?}"
+        );
+    }
+}
