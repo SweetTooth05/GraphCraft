@@ -900,6 +900,10 @@ fn create_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcom
         let w = arg_f32(args, "w").unwrap_or(420.0);
         let h = arg_f32(args, "h").unwrap_or(280.0);
         let (x, y) = ws.dashboard.free_rect(w, h);
+        // Grow the canvas instead of letting the new visual fall off it.
+        if y + h + 16.0 > ws.dashboard.canvas_height {
+            ws.dashboard.canvas_height = y + h + 16.0;
+        }
         (x, y, w, h)
     };
 

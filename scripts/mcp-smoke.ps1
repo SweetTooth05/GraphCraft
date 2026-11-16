@@ -10,6 +10,10 @@ param(
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $outPath = (Join-Path (Get-Location) $OutDir)
 
+# Decode the child process' UTF-8 stdout correctly (Windows PowerShell 5.1).
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$OutputEncoding = [Text.Encoding]::UTF8
+
 function Call($id, $tool, $toolArgs) {
   @{
     jsonrpc = "2.0"; id = $id; method = "tools/call";

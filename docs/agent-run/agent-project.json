@@ -38314,20 +38314,20 @@
           "rounded": true
         },
         "x": 16.0,
-        "y": 904.0,
+        "y": 760.0,
         "w": 420.0,
         "h": 280.0
       }
     ],
     "canvas_width": 1180.0,
-    "canvas_height": 760.0,
+    "canvas_height": 1056.0,
     "theme": "powerbi",
     "next_id": 9
   },
   "actions": [
     {
       "seq": 1,
-      "at": 1794870574746,
+      "at": 1794870890040,
       "actor": "system",
       "actor_name": "GraphCraft",
       "tool": "graphcraft_open_demo",
@@ -38338,7 +38338,7 @@
     },
     {
       "seq": 2,
-      "at": 1794870574752,
+      "at": 1794870890050,
       "actor": "agent",
       "actor_name": "Agent",
       "tool": "graphcraft_create_visual",
@@ -38348,6 +38348,6 @@
     }
   ],
   "revision": 2,
-  "created_at": 1794870574746,
-  "updated_at": 1794870574752
+  "created_at": 1794870890040,
+  "updated_at": 1794870890050
 }

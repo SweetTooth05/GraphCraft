@@ -14,7 +14,7 @@ Recorded by `scripts/mcp-smoke.ps1` against the built binary. One server process
 
 ## 1. Orientation
 ```
-Contoso Sales ├é┬╖ revision 1
+Contoso Sales · revision 1
 Dataset: Contoso Sales (3603 rows, 6 measures)
 7 visuals: Total sales (v1), Margin % (v2), Revenue by month (v3), Revenue by continent (v4), Top subcategories (v5), Mix by category (v6), Country detail (v7)
 Theme: powerbi
@@ -23,14 +23,14 @@ Next: graphcraft_describe_dataset, graphcraft_audit, graphcraft_render
 
 ## 2. Recommendation
 ```
-Line chart ├óΓé¼ΓÇ¥ A date field on the x axis with a measure on the y axis is a time series; a line encodes change over time better than bars.
+Line chart — A date field on the x axis with a measure on the y axis is a time series; a line encodes change over time better than bars.
 Wells: Category=Date, Values=Total Sales
 Alternatives: Bar chart, Column chart, Table, Pie chart
 ```
 
 ## 3. Create
 ```
-Created Line chart v8 at 16,904 (420x280). Format set: line.showPoints, legend.position. fields: 3.
+Created Line chart v8 at 16,760 (420x280). Format set: line.showPoints, legend.position. fields: 3.
 Month | 2023 | 2024
 ------+------+-----
 Jan | 1,787,247 | 2,215,658
@@ -47,8 +47,7 @@ Aug | 2,276,082 | 2,244,572
 
 ## 4. Audit
 ```
-[medium] off-canvas (v8)
-  'Agent: revenue by month' extends past the canvas.
+No issues found. The dashboard passes the audit.
 ```
 
 ## 5. Render

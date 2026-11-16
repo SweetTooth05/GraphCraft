@@ -64,8 +64,8 @@ impl Dashboard {
     pub fn free_rect(&self, w: f32, h: f32) -> (f32, f32) {
         let pad = 16.0;
         let cols = (((self.canvas_width - pad) / (w + pad)).floor() as usize).max(1);
-        let max_rows = (((self.canvas_height - pad) / (h + pad)).ceil() as usize).max(1);
-        for row in 0..max_rows.max(4) {
+        let max_rows = (((self.canvas_height - pad) / (h + pad)).floor() as usize).max(1);
+        for row in 0..max_rows {
             for col in 0..cols {
                 let x = pad + col as f32 * (w + pad);
                 let y = pad + row as f32 * (h + pad);
@@ -85,9 +85,13 @@ impl Dashboard {
                 }
             }
         }
-        // Overlapping fallback: cascade.
-        let i = self.visuals.len() as f32;
-        (pad + (i % 3.0) * 24.0, pad + (i % 5.0) * 24.0)
+        // Full canvas: append a new row below the existing content.
+        let bottom = self
+            .visuals
+            .iter()
+            .map(|v| v.y + v.h)
+            .fold(0.0f32, f32::max);
+        (pad, bottom + pad)
     }
 
     pub fn validate(&self, ds: &Dataset) -> Vec<String> {
