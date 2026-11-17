@@ -170,12 +170,28 @@ impl Dashboard {
     }
 }
 
+/// Power BI bookmark: a named capture of the report state (page, page and
+/// visual filters, selection) that can be re-applied in one click.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub name: String,
+    pub page: usize,
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+    #[serde(default)]
+    pub visual_filters: Vec<(String, Vec<Filter>)>,
+}
+
 /// Report pages. Deref keeps `workspace.dashboard` pointing at the active page,
 /// so page support does not complicate every call site.
 #[derive(Clone, Debug, Serialize)]
 pub struct Pages {
     pub items: Vec<Dashboard>,
     pub active: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<Bookmark>,
 }
 
 impl Default for Pages {
@@ -183,6 +199,7 @@ impl Default for Pages {
         Self {
             items: vec![Dashboard::default()],
             active: 0,
+            bookmarks: vec![],
         }
     }
 }
@@ -198,15 +215,26 @@ impl<'de> Deserialize<'de> for Pages {
             Pages {
                 items: Vec<Dashboard>,
                 active: usize,
+                #[serde(default)]
+                bookmarks: Vec<Bookmark>,
             },
             One(Dashboard),
         }
         let repr = Repr::deserialize(deserializer)?;
         let mut pages = match repr {
-            Repr::Pages { items, active } => Pages { items, active },
+            Repr::Pages {
+                items,
+                active,
+                bookmarks,
+            } => Pages {
+                items,
+                active,
+                bookmarks,
+            },
             Repr::One(dashboard) => Pages {
                 items: vec![dashboard],
                 active: 0,
+                bookmarks: vec![],
             },
         };
         if pages.items.is_empty() {
@@ -236,7 +264,50 @@ impl Pages {
         Self {
             items: vec![dashboard],
             active: 0,
+            bookmarks: vec![],
         }
+    }
+
+    /// Capture the current view as a bookmark (replacing one with the same name).
+    pub fn capture_bookmark(&mut self, name: &str) -> usize {
+        let page = &self.items[self.active.min(self.items.len() - 1)];
+        let b = Bookmark {
+            name: name.to_string(),
+            page: self.active,
+            filters: page.filters.clone(),
+            selection: page.selection.clone(),
+            visual_filters: page
+                .visuals
+                .iter()
+                .filter(|v| !v.filters.is_empty())
+                .map(|v| (v.id.clone(), v.filters.clone()))
+                .collect(),
+        };
+        self.bookmarks.retain(|x| !x.name.eq_ignore_ascii_case(name));
+        self.bookmarks.push(b);
+        self.bookmarks.len() - 1
+    }
+
+    pub fn apply_bookmark(&mut self, name: &str) -> Result<(), String> {
+        let b = self
+            .bookmarks
+            .iter()
+            .find(|b| b.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .ok_or_else(|| format!("no bookmark named {name:?}"))?;
+        self.set_active(b.page.min(self.items.len() - 1))?;
+        let page = &mut self.items[self.active];
+        page.filters = b.filters;
+        page.selection = b.selection;
+        for v in &mut page.visuals {
+            v.filters = b
+                .visual_filters
+                .iter()
+                .find(|(id, _)| *id == v.id)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_default();
+        }
+        Ok(())
     }
 
     pub fn add(&mut self, name: &str) -> usize {

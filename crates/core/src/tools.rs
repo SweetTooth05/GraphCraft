@@ -55,7 +55,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             "description": "Fields as \"Table.Column\", a measure name, or an aggregate such as Sum(Sales.Order Quantity)."
         })
     };
-    vec![
+    let mut defs = vec![
         ToolDef {
             name: "graphcraft_get_workspace",
             title: "Get workspace",
@@ -390,8 +390,12 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 &["instruction"],
             ),
         },
-    ]
+    ];
+    defs.extend(model_tools::defs());
+    defs
 }
+
+mod model_tools;
 
 fn arg_str(args: &J, key: &str) -> Result<String, String> {
     args.get(key)
@@ -568,7 +572,8 @@ pub fn call(ws: &mut Workspace, tool: &str, args: &J, actor: &str) -> Result<Too
                 ..Default::default()
             })
         }
-        other => Err(format!("unknown tool {other:?}")),
+        other => model_tools::call(ws, other, args, actor)
+            .unwrap_or_else(|| Err(format!("unknown tool {other:?}"))),
     }
 }
 
@@ -663,17 +668,26 @@ fn describe_dataset(ws: &Workspace, args: &J) -> ToolOutcome {
                 continue;
             }
         }
-        text.push_str(&format!("\n{} ({} rows)\n", t.name, t.rows.len()));
+        text.push_str(&format!(
+            "\n{} ({} rows){}\n",
+            t.name,
+            t.rows.len(),
+            if t.date_column.is_some() { " · date table" } else { "" }
+        ));
         for c in &t.columns {
             if c.hidden {
                 continue;
             }
             let samples = t.distinct_values(&c.name, 4);
             text.push_str(&format!(
-                "  {}.{} : {}{}{}\n",
+                "  {}.{} : {}{}{}{}\n",
                 t.name,
                 c.name,
                 c.data_type.label(),
+                c.expression
+                    .as_ref()
+                    .map(|e| format!(" · calculated = {e}"))
+                    .unwrap_or_default(),
                 c.format
                     .as_ref()
                     .map(|f| format!(" · format {f}"))
@@ -685,13 +699,30 @@ fn describe_dataset(ws: &Workspace, args: &J) -> ToolOutcome {
                 }
             ));
         }
+        for (i, s) in t.steps.iter().enumerate() {
+            text.push_str(&format!("  step {i}: {} ({})\n", s.describe(), s.m_function()));
+        }
+    }
+    if !ds.relationships.is_empty() {
+        let idx = ds.index();
+        text.push_str("\nRelationships\n");
+        for (i, r) in ds.relationships.iter().enumerate() {
+            let card = idx
+                .rel_for_source(i)
+                .map(|x| x.cardinality.label().to_string())
+                .unwrap_or_else(|| {
+                    if r.active { "not used: many-to-many".into() } else { "inactive".into() }
+                });
+            text.push_str(&format!("  [{i}] {} · {card}\n", r.describe()));
+        }
     }
     if !ds.measures.is_empty() {
         text.push_str("\nMeasures\n");
         for m in &ds.measures {
             text.push_str(&format!(
-                "  {} : {}{}\n",
+                "  {} = {} · {}{}\n",
                 m.name,
+                m.expr.to_dax(),
                 m.description.clone().unwrap_or_else(|| "measure".into()),
                 m.format
                     .as_ref()
@@ -711,8 +742,11 @@ fn describe_dataset(ws: &Workspace, args: &J) -> ToolOutcome {
                 "type": c.data_type.label(),
                 "format": c.format,
                 "description": c.description,
+                "expression": c.expression,
                 "samples": t.distinct_values(&c.name, 5),
             })).collect::<Vec<_>>(),
+            "steps": t.steps,
+            "date_table": t.date_column.is_some(),
         })).collect::<Vec<_>>(),
         "measures": ds.measures,
         "relationships": ds.relationships,
@@ -1946,6 +1980,9 @@ fn create_measure(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutco
     use crate::dataset::{Measure, MeasureExpr};
     use crate::query::Agg;
     let name = arg_str(args, "name")?;
+    if let Some(expr) = args.get("expression").and_then(|v| v.as_str()) {
+        return model_tools::create_dax_measure(ws, &name, args, expr, actor);
+    }
     let table = arg_str(args, "table")?;
     let field = resolve_field(&arg_str(args, "column")?, ws.ds())?;
     let agg = match args
@@ -2023,13 +2060,13 @@ fn create_measure(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutco
         format,
         expr,
     };
-    ws.apply(
+    ws.apply_model(
         actor,
         "graphcraft_create_measure",
         format!("Created measure {qualified}"),
         None,
         |w| {
-            w.datasets[w.active_dataset].measures.push(measure.clone());
+            w.ds_mut().measures.push(measure.clone());
             Ok(())
         },
     )?;
@@ -2063,7 +2100,7 @@ fn load_csv(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, St
     let tables = ds.tables.len();
     let cols = ds.tables.first().map(|t| t.columns.len()).unwrap_or(0);
     let rows = ds.tables.first().map(|t| t.rows.len()).unwrap_or(0);
-    ws.apply(
+    ws.apply_model(
         actor,
         "graphcraft_load_csv",
         format!("Loaded {name} ({rows} rows)"),

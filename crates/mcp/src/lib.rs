@@ -124,6 +124,8 @@ impl Server {
             || name == "graphcraft_audit"
             || name == "graphcraft_history"
             || name == "graphcraft_suggest_visual"
+            || name == "graphcraft_evaluate_dax"
+            || name == "graphcraft_list_steps"
         {
             "system"
         } else {

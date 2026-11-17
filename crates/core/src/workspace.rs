@@ -34,6 +34,50 @@ pub struct ActionRecord {
     pub undone: bool,
 }
 
+/// One undo entry. Model (dataset) edits also snapshot the datasets, so
+/// creating a measure or applying a Power Query step is undoable too.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    pages: Pages,
+    revision: u64,
+    model: Option<(Vec<Dataset>, usize)>,
+}
+
+/// Memoised DataViews keyed by a fingerprint of everything a visual's query
+/// depends on. Moving or resizing a visual never re-runs its query.
+#[derive(Default)]
+struct ViewCache(std::sync::Mutex<rustc_hash::FxHashMap<String, (u64, DataView)>>);
+
+impl Clone for ViewCache {
+    fn clone(&self) -> Self {
+        ViewCache::default()
+    }
+}
+
+impl std::fmt::Debug for ViewCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ViewCache")
+    }
+}
+
+/// `io::Write` adapter that feeds serde output straight into a hasher.
+struct HashWriter<'a>(&'a mut rustc_hash::FxHasher);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::hash::Hasher;
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_into<T: Serialize>(h: &mut rustc_hash::FxHasher, v: &T) {
+    let _ = serde_json::to_writer(HashWriter(h), v);
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
@@ -49,14 +93,18 @@ pub struct Workspace {
     #[serde(default)]
     pub updated_at: i64,
     #[serde(skip)]
-    undo_stack: Vec<(Pages, u64)>,
+    undo_stack: std::collections::VecDeque<Snapshot>,
     #[serde(skip)]
-    redo_stack: Vec<(Pages, u64)>,
+    redo_stack: Vec<Snapshot>,
     #[serde(skip)]
     next_seq: u64,
     #[serde(skip)]
     path: Option<String>,
+    #[serde(skip)]
+    view_cache: ViewCache,
 }
+
+const UNDO_LIMIT: usize = 100;
 
 impl Workspace {
     pub fn demo() -> Workspace {
@@ -81,11 +129,17 @@ impl Workspace {
             revision: 1,
             created_at: now_millis(),
             updated_at: now_millis(),
-            undo_stack: vec![],
+            undo_stack: Default::default(),
             redo_stack: vec![],
             next_seq: 2,
             path: None,
+            view_cache: Default::default(),
         }
+    }
+
+    pub fn ds_mut(&mut self) -> &mut Dataset {
+        let i = self.active_dataset.min(self.datasets.len() - 1);
+        &mut self.datasets[i]
     }
 
     pub fn ds(&self) -> &Dataset {
@@ -116,14 +170,63 @@ impl Workspace {
     where
         F: FnOnce(&mut Workspace) -> Result<T, String>,
     {
-        let before = (self.dashboard.clone(), self.revision);
-        self.undo_stack.push(before);
-        if self.undo_stack.len() > 100 {
-            self.undo_stack.remove(0);
+        self.apply_inner(false, actor, tool, summary.into(), rationale, f)
+    }
+
+    /// Like `apply`, for edits to the data model (measures, columns, steps,
+    /// relationships, tables): the datasets are snapshotted for undo too.
+    pub fn apply_model<F, T>(
+        &mut self,
+        actor: &str,
+        tool: &str,
+        summary: impl Into<String>,
+        rationale: Option<String>,
+        f: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(&mut Workspace) -> Result<T, String>,
+    {
+        self.apply_inner(true, actor, tool, summary.into(), rationale, f)
+    }
+
+    fn snapshot(&self, model: bool) -> Snapshot {
+        Snapshot {
+            pages: self.dashboard.clone(),
+            revision: self.revision,
+            model: model.then(|| (self.datasets.clone(), self.active_dataset)),
+        }
+    }
+
+    fn apply_inner<F, T>(
+        &mut self,
+        model: bool,
+        actor: &str,
+        tool: &str,
+        summary: String,
+        rationale: Option<String>,
+        f: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce(&mut Workspace) -> Result<T, String>,
+    {
+        let before = self.snapshot(model);
+        let result = match f(self) {
+            Ok(r) => r,
+            Err(e) => {
+                // Failed edits leave no trace.
+                self.dashboard = before.pages;
+                if let Some((ds, active)) = before.model {
+                    self.datasets = ds;
+                    self.active_dataset = active;
+                }
+                return Err(e);
+            }
+        };
+        self.undo_stack.push_back(before);
+        while self.undo_stack.len() > UNDO_LIMIT {
+            self.undo_stack.pop_front();
         }
         self.redo_stack.clear();
-        let summary = summary.into();
-        let result = f(self)?;
         self.revision += 1;
         self.updated_at = now_millis();
         self.actions.push(ActionRecord {
@@ -147,12 +250,21 @@ impl Workspace {
         Ok(result)
     }
 
+    fn restore(&mut self, snap: Snapshot) {
+        self.dashboard = snap.pages;
+        self.revision = snap.revision;
+        if let Some((ds, active)) = snap.model {
+            self.datasets = ds;
+            self.active_dataset = active.min(self.datasets.len().saturating_sub(1));
+        }
+        self.updated_at = now_millis();
+    }
+
     pub fn undo(&mut self) -> Result<String, String> {
-        let Some((prev, rev)) = self.undo_stack.pop() else {
+        let Some(snap) = self.undo_stack.pop_back() else {
             return Err("nothing to undo".into());
         };
-        self.redo_stack
-            .push((self.dashboard.clone(), self.revision));
+        self.redo_stack.push(self.snapshot(snap.model.is_some()));
         let summary = self
             .actions
             .iter()
@@ -162,46 +274,78 @@ impl Workspace {
                 self.actions[i].summary.clone()
             })
             .unwrap_or_else(|| format!("revision {}", self.revision));
-        self.dashboard = prev;
-        self.revision = rev;
-        self.updated_at = now_millis();
+        self.restore(snap);
         Ok(format!("Undid: {summary}"))
     }
 
     pub fn redo(&mut self) -> Result<String, String> {
-        let Some((next, rev)) = self.redo_stack.pop() else {
+        let Some(snap) = self.redo_stack.pop() else {
             return Err("nothing to redo".into());
         };
-        self.undo_stack
-            .push((self.dashboard.clone(), self.revision));
-        self.dashboard = next;
-        self.revision = rev;
-        self.updated_at = now_millis();
+        self.undo_stack.push_back(self.snapshot(snap.model.is_some()));
+        self.restore(snap);
         Ok("Redo applied".into())
     }
 
+    /// Fingerprint of the model-level inputs every query depends on.
+    fn model_key(&self) -> u64 {
+        use std::hash::Hasher;
+        let ds = self.ds();
+        let mut h = rustc_hash::FxHasher::default();
+        h.write_u64(crate::model::fingerprint(ds));
+        h.write_usize(self.active_dataset);
+        hash_into(&mut h, &ds.measures);
+        hash_into(&mut h, &self.dashboard.filters);
+        h.write_u8(self.dashboard.cross_filter_enabled as u8);
+        hash_into(&mut h, &self.dashboard.selection);
+        h.finish()
+    }
+
     pub fn views(&self) -> Vec<(String, DataView)> {
+        use std::hash::Hasher;
         let ds = self.ds();
         let sel = if self.dashboard.cross_filter_enabled {
             self.dashboard.selection.as_ref()
         } else {
             None
         };
-        let page_filters = self.dashboard.filters.clone();
-        self.dashboard
+        let model_key = self.model_key();
+        let page_filters = &self.dashboard.filters;
+        let mut cache = self.view_cache.0.lock().unwrap();
+        let out: Vec<(String, DataView)> = self
+            .dashboard
             .visuals
             .iter()
             .filter_map(|v| {
-                let mut visual = v.clone();
-                // Page filters apply on top of the visual's own filters.
-                if !page_filters.is_empty() {
+                let mut h = rustc_hash::FxHasher::default();
+                h.write_u64(model_key);
+                hash_into(&mut h, &(&v.id, &v.kind, &v.bindings, &v.format, &v.filters));
+                let key = h.finish();
+                if let Some((k, dv)) = cache.get(&v.id) {
+                    if *k == key {
+                        return Some((v.id.clone(), dv.clone()));
+                    }
+                }
+                let dv = if page_filters.is_empty() {
+                    v.data_view(ds, sel)
+                } else {
+                    // Page filters apply on top of the visual's own filters.
+                    let mut visual = v.clone();
                     let mut filters = page_filters.clone();
                     filters.extend(visual.filters.iter().cloned());
                     visual.filters = filters;
+                    visual.data_view(ds, sel)
                 }
-                visual.data_view(ds, sel).ok().map(|dv| (v.id.clone(), dv))
+                .ok()?;
+                cache.insert(v.id.clone(), (key, dv.clone()));
+                Some((v.id.clone(), dv))
             })
-            .collect()
+            .collect();
+        // Drop entries for visuals that no longer exist on this page.
+        if cache.len() > out.len() * 4 + 32 {
+            cache.retain(|id, _| out.iter().any(|(i, _)| i == id));
+        }
+        out
     }
 
     pub fn view_map(&self) -> HashMap<String, DataView> {
