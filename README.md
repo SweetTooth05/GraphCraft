@@ -26,7 +26,7 @@ typings, the real D3 axis implementation and theme cascade).
 ```powershell
 cargo run -p graphcraft                 # desktop app, demo dashboard
 cargo run -p graphcraft -- tools        # print the MCP tool manifest
-cargo test --workspace                  # 61 tests
+cargo test --workspace                  # 87 tests
 ```
 
 > On this machine the MSVC C++ workload is absent, so builds use
@@ -34,8 +34,15 @@ cargo test --workspace                  # 61 tests
 > `cargo` works. The app targets Windows, macOS and Linux through GPUI.
 
 The app opens with a seeded Contoso Sales model (four tables: one fact and three
-dimensions, six measures, Jan 2023–Dec 2024, 3,603 line items), a seven-visual
-dashboard, and three working views of the model.
+dimensions, a marked date table, six classic measures plus four DAX measures
+with time intelligence, Jan 2023–Dec 2024, 3,603 line items), two report pages,
+and three working views of the model.
+
+The second page, **Deep dive**, uses the rest of the core visual set — slicer,
+multi-row card, gauge (2024 YTD vs `SAMEPERIODLASTYEAR`), funnel, line-and-column
+combo, waterfall, matrix with a colour scale and evaluated totals, treemap:
+
+![Deep dive](docs/screenshots/pbi-deep-dive.png)
 
 ### The shell
 
@@ -61,11 +68,13 @@ disabled with an explanatory hint instead of pretending to work.
   New visual, Text box, More visuals, New measure, Publish (PNG), Copilot.
 - **Insert** — Column / Bar / Line / Pie / Table, Text box, New page.
   Image / Shapes / Buttons are disabled in this build.
-- **Modeling** — Manage relationships (Model view), New measure, Sort by column
-  (e.g. Month by `Month Index`), Theme, Format pane, Edit interactions
-  (toggles cross-filter highlighting), Refresh.
+- **Modeling** — Manage relationships (Model view), New measure (DAX formula
+  editor), Quick measure, New column (DAX calculated column), New date table,
+  DAX query, Sort by column (e.g. Month by `Month Index`), Theme, Format pane,
+  Edit interactions (toggles cross-filter highlighting), Refresh.
 - **View** — five palettes, Fit to page, 50% / 100%, pane toggles for Filters /
-  Fields / Visualizations, Reset layout, Auto layout, Audit page.
+  Fields / Visualizations, Bookmarks (add + apply), Reset layout, Auto layout,
+  Audit page.
 - **File** — Open, Save, Save as, Export PNG, Export SVG, Publish, About, Exit.
 - **Help** — About, Shortcuts, Docs, MCP setup.
 
@@ -73,13 +82,17 @@ disabled with an explanatory hint instead of pretending to work.
 
 ![Insert ribbon](docs/screenshots/pbi-insert.png)
 
-The **Data view** is a real table browser: table chips, typed columns, 200-row
-page, right-aligned numerics.
+The **Data view** doubles as the Power Query editor: select a column header and
+apply steps (remove / keep, sort, remove blanks or duplicates, fill down, text
+transforms, change type, add index). Steps are stored with the table's source
+and replayed on refresh; the **Applied steps** pane lists each step with its M
+function and deletes any of them. DAX calculated columns show as `ƒx`.
 
 ![Data view](docs/screenshots/pbi-data.png)
 
-The **Model view** draws the star schema: table cards with keys highlighted and
-relationship lines between them.
+The **Model view** draws the star schema and hosts **Manage relationships**:
+detected cardinality (`*:1`, `1:1`, `*:*`), cross-filter direction
+(single / both) and active / inactive, each one click.
 
 ![Model view](docs/screenshots/pbi-model.png)
 
@@ -95,6 +108,14 @@ cross-filters every related visual through the relationship graph — totals sta
 
 The Filters pane mirrors Power BI: page-level `(All)` cards expand into value
 checklists, and the selected visual gets its own filter section.
+
+### DAX
+
+**New measure** opens a formula editor (DAX formula or quick aggregation),
+**New column** adds a calculated column, and **DAX query** evaluates anything —
+grouped results come back as a table. Field and measure chips insert references.
+
+![DAX query](docs/screenshots/pbi-dax.png)
 
 ### Copilot
 
@@ -132,7 +153,7 @@ While the desktop app is running it also serves:
 Agent edits appear in the UI within ~350 ms, are attributed in the action log,
 and are undoable exactly like human edits.
 
-### The tool surface (37 tools)
+### The tool surface (50 tools)
 
 | group | tools |
 |---|---|
@@ -140,7 +161,9 @@ and are undoable exactly like human edits.
 | build | `create_visual`, `add_visual`, `set_encoding`, `set_format`, `set_visual_kind`, `move_visual`, `duplicate_visual`, `delete_visual`, `auto_layout` |
 | pages | `add_page`, `set_page`, `rename_page`, `delete_page` |
 | filter | `set_page_filter`, `set_visual_filter`, `clear_filters`, `select`, `clear_selection`, `set_cross_filter` |
-| model | `create_measure` |
+| model | `create_measure` (classic or DAX), `delete_measure`, `evaluate_dax`, `add_calculated_column`, `create_relationship`, `set_relationship`, `delete_relationship`, `create_date_table` |
+| power query | `transform_table` (19 step kinds), `remove_step`, `list_steps` |
+| interact | `set_slicer`, `drill`, `bookmark` |
 | think | `suggest_visual`, `audit`, `plan` |
 | see | `render` (PNG or SVG content), `export` |
 | govern | `history`, `undo`, `redo`, `save`, `open`, `load_csv`, `set_theme` |
@@ -192,12 +215,45 @@ crates/mcp      JSON-RPC server, stdio / TCP / HTTP transports
 crates/app      GPUI shell (ribbon, rail, panes, canvas), icons, CLI
 ```
 
-**Data** is a star schema: typed columns, declared relationships, and measures
-as a small expression tree (`Sum`, `Avg`, `Count`, `CountDistinct`, `Median`,
-`Ratio`, `Difference`). Multi-table queries left-join through relationships.
+**Data** is a star or snowflake schema: typed columns, relationships with
+detected cardinality, cross-filter direction and an active flag, calculated
+columns, Power Query steps, and measures that are either a classic expression
+tree or **DAX**.
 
-**Query** groups rows, evaluates measures per group, orders, applies Top N with
-an `Others` bucket, and returns a Power BI shaped `DataView`:
+**Storage engine** (`model.rs`, `engine.rs`) — the VertiPaq analogue. Each
+relationship is resolved once into a `many row → one row` map; columns are
+dictionary encoded on first use; filters are evaluated once per *distinct
+value* and pushed to the fact table as a bitmap; group-by runs on tuples of
+dictionary codes; distinct count is a bitmap over codes. Nothing is joined or
+cloned per query, and the index is cached on the dataset by fingerprint.
+Queries the engine cannot plan (many-to-many) fall back to the relationship
+join, so behaviour never regresses.
+
+**Formula engine** (`dax.rs`, `dax_eval.rs`) — a DAX lexer, Pratt parser and
+evaluator with real filter context and row context: context transition,
+`CALCULATE` / `CALCULATETABLE` with filter-argument override semantics,
+`ALL` / `ALLEXCEPT` / `ALLSELECTED` / `REMOVEFILTERS` / `KEEPFILTERS`,
+iterators (`SUMX`, `AVERAGEX`, `RANKX`, `CONCATENATEX`, `TOPN`, `FILTER`),
+`RELATED` / `RELATEDTABLE` / `EARLIER`, `VAR … RETURN`, `SWITCH(TRUE(), …)`,
+text, math and date functions, and time intelligence (`TOTALYTD/QTD/MTD`,
+`DATESYTD`, `SAMEPERIODLASTYEAR`, `DATEADD`, `PARALLELPERIOD`,
+`PREVIOUS*/NEXT*`, `DATESBETWEEN`, `DATESINPERIOD`, `STARTOF*/ENDOF*`). Filters
+flow one side → many side, and back across bidirectional relationships.
+Marked date tables get Power BI's "replace every date filter" rule.
+
+Measured on the demo model (release build, `bench_engine_vs_join`):
+
+| path | per query |
+|---|---|
+| relationship join (previous engine) | 5.44 ms |
+| storage engine, same query | **60 µs (90×)** |
+| 7-visual page, cached DataViews | 13 µs |
+| DAX `[Sales YoY %]` | 55 µs |
+
+**Query** groups rows, evaluates measures per group (DAX measures in a proper
+filter context per group), orders, applies Top N with an `Others` bucket, and
+returns a Power BI shaped `DataView`; tables and matrices also carry totals
+evaluated at their own grain:
 
 ```rust
 DataView {
@@ -207,6 +263,11 @@ DataView {
   reduction: Option<Reduction>,        // groups before/after limit, rows scanned
 }
 ```
+
+**Workspace caching** — DataViews are memoised per visual by a fingerprint of the
+model, measures, page/slicer filters, selection and the visual's query inputs,
+so dragging or resizing never re-runs a query; the canvas scene is shared via
+`Arc`; undo is a bounded ring that also snapshots the model for model edits.
 
 **Pages** are a `Pages { items, active }` wrapper that derefs to the active
 `Dashboard`, so page switching does not complicate the tool or query layers.
@@ -247,9 +308,15 @@ Bars, lines, pie slices and table rows dim everything outside the selection.
 | axis behaviour | D3 axis, 3/5/8 ticks, ordinal skipping, measured margins | ported rules in `scale.rs` |
 | cross-filter/highlight | `values` + `highlights` | same, through the relationship graph |
 | shell | ribbon, view rail, three panes, page tabs, zoom | same layout in GPUI |
+| storage engine | VertiPaq: dictionary encoding, relationship indexes | `ModelIndex`, code-tuple group-by |
+| formula language | DAX with filter/row context, context transition | `dax.rs` + `dax_eval.rs` |
+| Power Query | source + applied steps (M functions) | `Table { source, steps }`, 19 step kinds |
+| visuals | slicer, matrix, waterfall, funnel, gauge, treemap, combo, multi-row card | all present |
+| interactions | slicers, drill down/up, bookmarks, conditional formatting | all present |
 
-Not copied: DAX, the Analysis Services engine, the visual sandbox, the service
-renderer, Copilot's ranking model. See the evidence doc's confidence section.
+Not copied: the M language itself (steps are structured, not M text), the
+Analysis Services wire protocol, the visual sandbox, the service renderer,
+Copilot's ranking model. See the evidence doc's confidence section.
 
 ---
 
@@ -263,6 +330,8 @@ graphcraft serve --port 8787      # MCP over TCP + HTTP, headless
 graphcraft render --out view.png  # render a dashboard or --visual v4
 graphcraft demo --out demo.json   # write the demo workspace
 graphcraft tools                  # full tool manifest as JSON
+graphcraft call graphcraft_evaluate_dax '{"expression":"[Sales YTD]"}'
+graphcraft --view data|model      # open a view; --dialog dax --expr "..." --run
 ```
 
 Projects are a single JSON file: datasets (including rows), pages, dashboard
@@ -282,16 +351,23 @@ filters, page and visual filter propagation, cross-highlight arrays, pivot of a
 series dimension, pages add/switch/delete/undo, text visuals with wrapping,
 D3 tick math, ordinal label skipping, band-scale hit testing, scene/SVG
 determinism, PNG encoding, format-object validation, audit findings, undo/redo,
-save/load, planner phrasing, measure creation, and the MCP JSON-RPC round trip.
+save/load (including date types), planner phrasing, measure creation, the MCP
+JSON-RPC round trip, plus: storage engine ≡ join path, DAX operators, CALCULATE
+override/ALL/iterators/context transition, time intelligence, calculated columns
+with RELATED, every Power Query step kind and step removal, date tables,
+bidirectional relationships, every new visual kind, slicer filtering, drill
+down/up, matrix totals, squarified treemap geometry and undo of model edits.
 
 ## Known limits
 
-- Two `DataView` shapes (`categorical`, `single`); no matrix/tree yet.
-- Measures are an expression tree, not DAX; no time intelligence.
+- DAX coverage is broad but not complete: no `USERELATIONSHIP`, `CROSSFILTER`,
+  `SUMMARIZECOLUMNS`/`ADDCOLUMNS` table construction or calculation groups.
+- Power Query steps are structured operations, not free-form M.
 - Text is measured with a deterministic estimate so layout is identical
   everywhere; very unusual fonts may clip differently.
 - Excel/SQL/Dataverse connectors, images, shapes and buttons are visible ribbon
   commands but disabled in this build.
-- No bookmarks, drill-through or report-level themes beyond the five palettes.
+- No drill-through pages, row-level security, or report-level themes beyond the
+  five palettes.
 - The GPUI Windows backend reports physical pixels as the logical viewport at
   non-100% DPI; the app compensates by dividing by the scale factor.

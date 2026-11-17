@@ -89,6 +89,15 @@ pub(super) fn defs() -> Vec<ToolDef> {
             input_schema: obj(json!({ "index": { "type": "integer", "minimum": 0 } }), &["index"]),
         },
         ToolDef {
+            name: "graphcraft_set_relationship",
+            title: "Edit relationship",
+            description: "Change a relationship's cross filter direction (single | both) or make it active/inactive. Activating one deactivates any other active relationship between the same two tables.",
+            input_schema: obj(
+                json!({ "index": { "type": "integer", "minimum": 0 }, "cross_filter": s("single | both"), "active": { "type": "boolean" } }),
+                &["index"],
+            ),
+        },
+        ToolDef {
             name: "graphcraft_create_date_table",
             title: "Create date table",
             description: "Generate a marked date table (Date, Year, Quarter, Month, Month Number, Day, Weekday, Year Month…) spanning every year of a date column, and relate it. Enables time intelligence.",
@@ -137,6 +146,7 @@ pub(super) fn call(ws: &mut Workspace, tool: &str, args: &J, actor: &str) -> Opt
         "graphcraft_list_steps" => list_steps(ws, args),
         "graphcraft_create_relationship" => create_relationship(ws, args, actor),
         "graphcraft_delete_relationship" => delete_relationship(ws, args, actor),
+        "graphcraft_set_relationship" => set_relationship(ws, args, actor),
         "graphcraft_create_date_table" => create_date_table(ws, args, actor),
         "graphcraft_bookmark" => bookmark(ws, args, actor),
         "graphcraft_set_slicer" => set_slicer(ws, args, actor),
@@ -211,7 +221,14 @@ fn evaluate_dax(ws: &mut Workspace, args: &J) -> Result<ToolOutcome, String> {
             filters.push(parse_filter(f, ds)?);
         }
     }
-    let format = args.get("format").and_then(|v| v.as_str()).map(|s| s.to_string());
+    // Default to the measure's own format when the query is `[Measure]`.
+    let format = args.get("format").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+        match crate::dax::parse(&expr).ok()? {
+            crate::dax::Expr::Bracket(n) => ds.measure(&n).and_then(|m| m.format.clone()),
+            crate::dax::Expr::Col { table, column } => ds.measure(&format!("{table}.{column}")).and_then(|m| m.format.clone()),
+            _ => None,
+        }
+    });
     let group_by: Vec<FieldRef> = args
         .get("group_by")
         .and_then(|v| v.as_array())
@@ -339,6 +356,40 @@ fn delete_relationship(ws: &mut Workspace, args: &J, actor: &str) -> Result<Tool
         w.ds_mut().remove_relationship(index)
     })?;
     done(format!("Deleted relationship {}.", removed.describe()), json!({ "revision": ws.revision }))
+}
+
+fn set_relationship(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    use crate::dataset::CrossFilter;
+    let index = args.get("index").and_then(|v| v.as_u64()).ok_or("missing index")? as usize;
+    let cross = args.get("cross_filter").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+    let active = args.get("active").and_then(|v| v.as_bool());
+    let desc = ws.apply_model(actor, "graphcraft_set_relationship", format!("Edited relationship {index}"), None, |w| {
+        let ds = w.ds_mut();
+        let n = ds.relationships.len();
+        let r = ds.relationships.get_mut(index).ok_or_else(|| format!("no relationship {index} (there are {n})"))?;
+        match cross.as_deref() {
+            Some("both") => r.cross_filter = CrossFilter::Both,
+            Some("single") => r.cross_filter = CrossFilter::Single,
+            Some(other) => return Err(format!("cross_filter must be single or both, got {other:?}")),
+            None => {}
+        }
+        if let Some(a) = active {
+            r.active = a;
+        }
+        let (ft, tt, on) = (r.from_table.clone(), r.to_table.clone(), r.active);
+        if on {
+            for (i, o) in ds.relationships.iter_mut().enumerate() {
+                let same = (o.from_table.eq_ignore_ascii_case(&ft) && o.to_table.eq_ignore_ascii_case(&tt))
+                    || (o.from_table.eq_ignore_ascii_case(&tt) && o.to_table.eq_ignore_ascii_case(&ft));
+                if i != index && same {
+                    o.active = false;
+                }
+            }
+        }
+        ds.invalidate();
+        Ok(ds.relationships[index].describe())
+    })?;
+    done(format!("Relationship {index}: {desc}."), json!({ "relationships": ws.ds().relationships, "revision": ws.revision }))
 }
 
 fn create_date_table(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {

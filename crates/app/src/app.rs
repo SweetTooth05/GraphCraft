@@ -81,6 +81,16 @@ enum Act {
     TextBox,
     MoreVisuals,
     NewMeasure,
+    QuickMeasure,
+    NewColumn,
+    DaxQuery,
+    NewDateTable,
+    AddBookmark,
+    ApplyBookmark(String),
+    Step(serde_json::Value),
+    RemoveStep(usize),
+    SetRelationship(usize, serde_json::Value),
+    DeleteRelationship(usize),
     Publish,
     Copilot,
     AddPage,
@@ -145,11 +155,28 @@ struct FeedLine {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModalKind {
+    /// DAX measure (formula bar).
+    Measure,
+    /// Aggregation over one column, no DAX needed.
+    QuickMeasure,
+    /// DAX calculated column.
+    Column,
+    /// DAX query view: evaluate an expression and show the result.
+    Query,
+}
+
 struct Modal {
+    kind: ModalKind,
     name: String,
     agg: usize,
     column: Option<FieldRef>,
     focus: FocusHandle,
+    expr: String,
+    expr_focus: FocusHandle,
+    table: Option<String>,
+    result: String,
 }
 
 const AGGREGATIONS: &[(&str, Agg)] = &[
@@ -210,6 +237,7 @@ pub struct AppState {
     modal_error: String,
     last_fit: f32,
     filter_open: Option<FieldRef>,
+    data_column: Option<String>,
 }
 
 impl AppState {
@@ -264,7 +292,61 @@ impl AppState {
             modal_error: String::new(),
             last_fit: 0.55,
             filter_open: None,
+            data_column: None,
         };
+        // Screenshot / scripting flags: --view data|model, --dialog measure|column|dax|quick
+        let argv: Vec<String> = std::env::args().collect();
+        let flag = |name: &str| {
+            argv.iter()
+                .position(|a| a == name)
+                .and_then(|i| argv.get(i + 1))
+                .cloned()
+        };
+        let mut state = state;
+        match flag("--view").as_deref() {
+            Some("data") => state.view = MainView::Data,
+            Some("model") => state.view = MainView::Model,
+            _ => {}
+        }
+        if let Some(t) = flag("--table").and_then(|t| t.parse().ok()) {
+            state.data_table = t;
+        }
+        state.data_column = flag("--column");
+        if let Some(d) = flag("--dialog") {
+            let kind = match d.as_str() {
+                "column" => Some(ModalKind::Column),
+                "dax" | "query" => Some(ModalKind::Query),
+                "quick" => Some(ModalKind::QuickMeasure),
+                "measure" => Some(ModalKind::Measure),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                state.modal = Some(Modal {
+                    kind,
+                    name: flag("--name").unwrap_or_default(),
+                    agg: 0,
+                    column: None,
+                    focus: cx.focus_handle(),
+                    expr: flag("--expr").unwrap_or_default(),
+                    expr_focus: cx.focus_handle(),
+                    table: flag("--home").or_else(|| Some("Sales".into())),
+                    result: String::new(),
+                });
+                if kind == ModalKind::Query && argv.iter().any(|a| a == "--run") {
+                    if let Some(m) = &mut state.modal {
+                        let mut args = json!({ "expression": m.expr });
+                        if let Some(g) = flag("--group-by") {
+                            args["group_by"] = json!([g]);
+                        }
+                        let mut ws = state.ws.lock().unwrap();
+                        m.result = match tools::call(&mut ws, "graphcraft_evaluate_dax", &args, "human") {
+                            Ok(o) => o.text,
+                            Err(e) => e,
+                        };
+                    }
+                }
+            }
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -452,7 +534,64 @@ impl AppState {
                 self.show_viz = true;
                 self.status = "Pick a visual in the Visualizations pane".into();
             }
-            Act::NewMeasure => self.open_measure_modal(window, cx),
+            Act::NewMeasure => self.open_modal(ModalKind::Measure, window, cx),
+            Act::QuickMeasure => self.open_modal(ModalKind::QuickMeasure, window, cx),
+            Act::NewColumn => self.open_modal(ModalKind::Column, window, cx),
+            Act::DaxQuery => self.open_modal(ModalKind::Query, window, cx),
+            Act::NewDateTable => {
+                // Date table from the first date column of the largest table.
+                let from = {
+                    let ws = self.ws.lock().unwrap();
+                    let ds = ws.ds();
+                    let mut tables: Vec<&graphcraft_core::dataset::Table> = ds.tables.iter().collect();
+                    tables.sort_by_key(|t| std::cmp::Reverse(t.rows.len()));
+                    tables.iter().find_map(|t| {
+                        t.columns
+                            .iter()
+                            .find(|c| c.data_type.is_temporal())
+                            .map(|c| format!("{}.{}", t.name, c.name))
+                    })
+                };
+                match from {
+                    Some(from) => {
+                        let name = {
+                            let ws = self.ws.lock().unwrap();
+                            let mut n = "Dates".to_string();
+                            let mut k = 2;
+                            while ws.ds().table(&n).is_some() {
+                                n = format!("Dates {k}");
+                                k += 1;
+                            }
+                            n
+                        };
+                        let _ = self.run("graphcraft_create_date_table", json!({ "name": name, "from": from }), cx);
+                    }
+                    None => self.status = "No date column to build a date table from".into(),
+                }
+            }
+            Act::AddBookmark => {
+                let n = self.ws.lock().unwrap().dashboard.bookmarks.len() + 1;
+                let _ = self.run("graphcraft_bookmark", json!({ "action": "save", "name": format!("Bookmark {n}") }), cx);
+            }
+            Act::ApplyBookmark(name) => {
+                let _ = self.run("graphcraft_bookmark", json!({ "action": "apply", "name": name }), cx);
+                self.selected = None;
+            }
+            Act::Step(step) => {
+                let table = self.data_table_name();
+                let _ = self.run("graphcraft_transform_table", json!({ "table": table, "step": step }), cx);
+            }
+            Act::RemoveStep(i) => {
+                let table = self.data_table_name();
+                let _ = self.run("graphcraft_remove_step", json!({ "table": table, "index": i }), cx);
+            }
+            Act::SetRelationship(i, mut patch) => {
+                patch["index"] = json!(i);
+                let _ = self.run("graphcraft_set_relationship", patch, cx);
+            }
+            Act::DeleteRelationship(i) => {
+                let _ = self.run("graphcraft_delete_relationship", json!({ "index": i }), cx);
+            }
             Act::Publish => self.export_png(cx),
             Act::Copilot => {
                 self.show_agent = !self.show_agent;
@@ -653,16 +792,44 @@ impl AppState {
         self.ws.lock().unwrap().dashboard.items.len()
     }
 
-    fn open_measure_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn data_table_name(&self) -> String {
+        let ws = self.ws.lock().unwrap();
+        let ds = ws.ds();
+        ds.tables
+            .get(self.data_table.min(ds.tables.len().saturating_sub(1)))
+            .map(|t| t.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn open_modal(&mut self, kind: ModalKind, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
+        let expr_focus = cx.focus_handle();
+        let table = {
+            let ws = self.ws.lock().unwrap();
+            let ds = ws.ds();
+            match kind {
+                ModalKind::Column => ds.tables.get(self.data_table.min(ds.tables.len().saturating_sub(1))),
+                _ => ds.tables.iter().max_by_key(|t| t.rows.len()),
+            }
+            .map(|t| t.name.clone())
+        };
         self.modal = Some(Modal {
+            kind,
             name: String::new(),
             agg: 0,
             column: None,
             focus: focus.clone(),
+            expr: String::new(),
+            expr_focus: expr_focus.clone(),
+            table,
+            result: String::new(),
         });
         self.modal_error.clear();
-        focus.focus(window);
+        if kind == ModalKind::Query {
+            expr_focus.focus(window);
+        } else {
+            focus.focus(window);
+        }
         cx.notify();
     }
 
@@ -670,6 +837,10 @@ impl AppState {
         let Some(modal) = self.modal.take() else {
             return;
         };
+        if modal.kind != ModalKind::QuickMeasure {
+            self.submit_formula(modal, cx);
+            return;
+        }
         let Some(column) = modal.column.clone() else {
             self.modal_error = "Choose a numeric column".into();
             self.modal = Some(modal);
@@ -699,6 +870,42 @@ impl AppState {
             }),
             cx,
         );
+        cx.notify();
+    }
+
+    /// DAX measure, calculated column or DAX query from the formula editor.
+    fn submit_formula(&mut self, mut modal: Modal, cx: &mut Context<Self>) {
+        let expr = modal.expr.trim().to_string();
+        let name = modal.name.trim().to_string();
+        if expr.is_empty() {
+            self.modal_error = "Write a DAX expression".into();
+            self.modal = Some(modal);
+            return;
+        }
+        if modal.kind != ModalKind::Query && name.is_empty() {
+            self.modal_error = "Give it a name".into();
+            self.modal = Some(modal);
+            return;
+        }
+        let table = modal.table.clone().unwrap_or_default();
+        let (tool, args) = match modal.kind {
+            ModalKind::Measure => ("graphcraft_create_measure", json!({ "name": name, "table": table, "expression": expr })),
+            ModalKind::Column => ("graphcraft_add_calculated_column", json!({ "name": name, "table": table, "expression": expr })),
+            _ => ("graphcraft_evaluate_dax", json!({ "expression": expr })),
+        };
+        match self.run(tool, args, cx) {
+            Ok(text) => {
+                self.modal_error.clear();
+                if modal.kind == ModalKind::Query {
+                    modal.result = text;
+                    self.modal = Some(modal);
+                }
+            }
+            Err(e) => {
+                self.modal_error = e;
+                self.modal = Some(modal);
+            }
+        }
         cx.notify();
     }
 
@@ -1553,10 +1760,10 @@ impl AppState {
                             "quickmeasure",
                             Icon::QuickMeasure,
                             "Quick measure",
-                            Act::NewMeasure,
+                            Act::QuickMeasure,
+                            true,
                             false,
-                            false,
-                            "Quick measures are not in this build",
+                            "Aggregate one column without writing DAX",
                             cx,
                         ),
                     ],
@@ -1764,13 +1971,43 @@ impl AppState {
                             cx,
                         ),
                         self.rbtn(
+                            "model-quick",
+                            Icon::Measure,
+                            "Quick measure",
+                            Act::QuickMeasure,
+                            true,
+                            false,
+                            "Aggregate one column without writing DAX",
+                            cx,
+                        ),
+                        self.rbtn(
                             "model-column",
                             Icon::Grid,
                             "New column",
-                            Act::NewMeasure,
+                            Act::NewColumn,
+                            true,
                             false,
+                            "Add a DAX calculated column (row context, RELATED)",
+                            cx,
+                        ),
+                        self.rbtn(
+                            "model-table",
+                            Icon::DataView,
+                            "New date table",
+                            Act::NewDateTable,
+                            true,
                             false,
-                            "Calculated columns are not in this build",
+                            "Generate a marked date table and relate it, for time intelligence",
+                            cx,
+                        ),
+                        self.rbtn(
+                            "model-dax",
+                            Icon::Search,
+                            "DAX query",
+                            Act::DaxQuery,
+                            true,
+                            false,
+                            "Evaluate any DAX expression against the model",
                             cx,
                         ),
                     ],
@@ -1957,6 +2194,56 @@ impl AppState {
                         ),
                     ],
                 ));
+                out.push(group_rule().into_any_element());
+                let names: Vec<String> = {
+                    let ws = self.ws.lock().unwrap();
+                    ws.dashboard.bookmarks.iter().map(|b| b.name.clone()).collect()
+                };
+                let mut marks = vec![self.rbtn(
+                    "add-bookmark",
+                    Icon::Measure,
+                    "Add bookmark",
+                    Act::AddBookmark,
+                    true,
+                    false,
+                    "Capture the page, filters, slicers and selection",
+                    cx,
+                )];
+                let mut list: Vec<AnyElement> = Vec::new();
+                for name in names.iter().rev().take(6) {
+                    let n = name.clone();
+                    list.push(
+                        div()
+                            .id(SharedString::from(format!("bm-{name}")))
+                            .h(px(18.))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .rounded(px(2.))
+                            .text_size(px(10.))
+                            .text_color(rgb(TEXT))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.act(Act::ApplyBookmark(n.clone()), window, cx)
+                            }))
+                            .child(name.clone())
+                            .into_any_element(),
+                    );
+                }
+                if !list.is_empty() {
+                    marks.push(
+                        div()
+                            .id("bookmark-list")
+                            .h(px(62.))
+                            .overflow_scroll()
+                            .flex()
+                            .flex_col()
+                            .children(list)
+                            .into_any_element(),
+                    );
+                }
+                out.push(Self::group("Bookmarks", marks));
                 out.push(group_rule().into_any_element());
                 out.push(Self::group(
                     "Window",
@@ -2561,7 +2848,7 @@ impl AppState {
     }
 
     fn data_view(&mut self, frame: Frame, cx: &mut Context<Self>) -> AnyElement {
-        let (tables, active, rows, cols, selected_table) = {
+        let (tables, active, rows, cols, selected_table, steps, calc, total_rows) = {
             let ws = self.ws.lock().unwrap();
             let ds = ws.ds();
             let names: Vec<(String, usize)> = ds
@@ -2579,6 +2866,18 @@ impl AppState {
                         .collect()
                 })
                 .unwrap_or_default();
+            let steps: Vec<(String, String)> = table
+                .map(|t| t.steps.iter().map(|s| (s.describe(), s.m_function().to_string())).collect())
+                .unwrap_or_default();
+            let calc: Vec<(String, String)> = table
+                .map(|t| {
+                    t.columns
+                        .iter()
+                        .filter_map(|c| c.expression.as_ref().map(|e| (c.name.clone(), e.clone())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let total_rows = table.map(|t| t.rows.len()).unwrap_or(0);
             let rows: Vec<Vec<String>> = table
                 .map(|t| {
                     t.rows
@@ -2594,8 +2893,15 @@ impl AppState {
                 rows,
                 cols,
                 table.map(|t| t.name.clone()).unwrap_or_default(),
+                steps,
+                calc,
+                total_rows,
             )
         };
+        let sel_col = self
+            .data_column
+            .clone()
+            .filter(|c| cols.iter().any(|(n, _)| n == c));
         let mut widths: Vec<f32> = cols
             .iter()
             .map(|(name, _)| graphcraft_core::scale::text_width(name, 11.0).max(80.0) + 20.0)
@@ -2632,6 +2938,7 @@ impl AppState {
                     .hover(|d| d.bg(rgb(HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.data_table = i;
+                        this.data_column = None;
                         cx.notify();
                     }))
                     .child(icons::icon(Icon::DataView, 12.0, icons::MUTED))
@@ -2648,24 +2955,135 @@ impl AppState {
 
         let mut header: Vec<AnyElement> = Vec::new();
         for (i, (name, numeric)) in cols.iter().enumerate() {
+            let is_sel = sel_col.as_deref() == Some(name.as_str());
+            let is_calc = calc.iter().any(|(c, _)| c == name);
+            let n = name.clone();
             header.push(
                 div()
+                    .id(SharedString::from(format!("dhead-{name}")))
                     .w(px(widths[i]))
+                    .h_full()
                     .px_2()
                     .flex()
                     .items_center()
                     .justify_between()
                     .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(if is_sel { BLUE } else { MUTED }))
+                    .when(is_sel, |d| d.bg(rgb(0xEFF6FF)).font_weight(FontWeight::SEMIBOLD))
                     .border_r_1()
                     .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.data_column = if this.data_column.as_deref() == Some(n.as_str()) { None } else { Some(n.clone()) };
+                        cx.notify();
+                    }))
                     .child(name.clone())
                     .child(
                         div()
                             .text_size(px(8.5))
-                            .text_color(rgb(FAINT))
-                            .child(if *numeric { "123" } else { "abc" }),
+                            .text_color(rgb(if is_calc { BLUE } else { FAINT }))
+                            .child(if is_calc { "ƒx" } else if *numeric { "123" } else { "abc" }),
                     )
+                    .into_any_element(),
+            );
+        }
+
+        // Power Query toolbar: one-click applied steps on the selected column.
+        let mut tools_row: Vec<AnyElement> = Vec::new();
+        let step_btn = |id: String, text: &'static str, enabled: bool, step: serde_json::Value, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .h(px(24.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(2.))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .text_size(px(10.5))
+                .text_color(rgb(if enabled { TEXT } else { FAINT }))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.act(Act::Step(step.clone()), window, cx)))
+                })
+                .child(text)
+                .into_any_element()
+        };
+        let c = sel_col.clone().unwrap_or_default();
+        let on = sel_col.is_some();
+        let numeric_sel = cols.iter().any(|(n, num)| *n == c && *num);
+        for (text, step) in [
+            ("Remove column", json!({"op":"remove_columns","columns":[c]})),
+            ("Keep only", json!({"op":"keep_columns","columns":[c]})),
+            ("Sort ↑", json!({"op":"sort_rows","column":c})),
+            ("Sort ↓", json!({"op":"sort_rows","column":c,"descending":true})),
+            ("Remove blanks", json!({"op":"filter_rows","column":c,"condition":"not_null"})),
+            ("Remove duplicates", json!({"op":"remove_duplicates","columns":[c]})),
+            ("Fill down", json!({"op":"fill_down","column":c})),
+            ("UPPERCASE", json!({"op":"text_transform","column":c,"transform":"upper"})),
+            ("Trim", json!({"op":"text_transform","column":c,"transform":"trim"})),
+            (if numeric_sel { "To text" } else { "To number" }, json!({"op":"change_type","column":c,"to": if numeric_sel { "text" } else { "decimal" }})),
+        ] {
+            tools_row.push(step_btn(format!("pq-{text}"), text, on, step, cx));
+        }
+        tools_row.push(step_btn("pq-index".into(), "Add index", true, json!({"op":"add_index","name":"Index","start":1}), cx));
+        tools_row.push(step_btn("pq-dedupe".into(), "Remove duplicate rows", true, json!({"op":"remove_duplicates"}), cx));
+
+        let mut step_rows: Vec<AnyElement> = vec![div()
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .text_size(px(10.5))
+            .text_color(rgb(MUTED))
+            .child("Source")
+            .into_any_element()];
+        for (i, (desc, m)) in steps.iter().enumerate() {
+            step_rows.push(
+                div()
+                    .min_h(px(28.))
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .rounded(px(2.))
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(10.5)).text_color(rgb(TEXT)).child(desc.clone()))
+                            .child(div().text_size(px(9.)).text_color(rgb(FAINT)).child(m.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rmstep-{i}")))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(2.))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(0xFDE7E9)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.act(Act::RemoveStep(i), window, cx)))
+                            .child(icons::icon(Icon::Close, 9.0, icons::MUTED)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for (name, expr) in &calc {
+            step_rows.push(
+                div()
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(10.5)).text_color(rgb(BLUE)).child(format!("ƒx {name}")))
+                    .child(div().text_size(px(9.)).text_color(rgb(FAINT)).child(expr.clone()))
                     .into_any_element(),
             );
         }
@@ -2719,31 +3137,167 @@ impl AppState {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
-                            .child(format!("{selected_table} · {} rows", rows.len())),
+                            .child(format!(
+                                "{selected_table} · {total_rows} rows{}",
+                                if total_rows > rows.len() { format!(" (showing {})", rows.len()) } else { String::new() }
+                            )),
                     )
                     .child(div().w(px(12.)))
                     .children(table_chips),
             )
             .child(
-                div().id("data-grid").flex_1().overflow_scroll().child(
-                    div()
-                        .w(px(total_w.max(frame.center_w)))
-                        .child(
+                div()
+                    .min_h(px(36.))
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(0xFAF9F8))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(MUTED))
+                            .mr_1()
+                            .child(match &sel_col {
+                                Some(c) => format!("Transform {c}:"),
+                                None => "Power Query · select a column header:".to_string(),
+                            }),
+                    )
+                    .children(tools_row),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_h(px(0.))
+                    .child(
+                        div().id("data-grid").flex_1().overflow_scroll().child(
                             div()
-                                .h(px(28.))
-                                .flex()
-                                .bg(rgb(0xF7F6F5))
-                                .border_b_1()
-                                .border_color(rgb(BORDER))
-                                .children(header),
-                        )
-                        .children(body),
-                ),
+                                .w(px(total_w.max(frame.center_w - 250.0)))
+                                .child(
+                                    div()
+                                        .h(px(28.))
+                                        .flex()
+                                        .bg(rgb(0xF7F6F5))
+                                        .border_b_1()
+                                        .border_color(rgb(BORDER))
+                                        .children(header),
+                                )
+                                .children(body),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("applied-steps")
+                            .w(px(250.))
+                            .h_full()
+                            .overflow_scroll()
+                            .border_l_1()
+                            .border_color(rgb(BORDER))
+                            .p_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .pb_1()
+                                    .child("Applied steps"),
+                            )
+                            .children(step_rows),
+                    ),
             )
             .into_any_element()
     }
 
-    fn model_view(&mut self, frame: Frame, _cx: &mut Context<Self>) -> AnyElement {
+    fn model_view(&mut self, frame: Frame, cx: &mut Context<Self>) -> AnyElement {
+        let rel_info: Vec<(String, String, bool, bool)> = {
+            let ws = self.ws.lock().unwrap();
+            let ds = ws.ds();
+            let idx = ds.index();
+            ds.relationships
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let card = idx
+                        .rel_for_source(i)
+                        .map(|x| x.cardinality.label().to_string())
+                        .unwrap_or_else(|| if r.active { "*:* (unused)".into() } else { "inactive".into() });
+                    (
+                        format!("{}[{}] → {}[{}]", r.from_table, r.from_column, r.to_table, r.to_column),
+                        card,
+                        r.cross_filter == graphcraft_core::dataset::CrossFilter::Both,
+                        r.active,
+                    )
+                })
+                .collect()
+        };
+        let mut rel_rows: Vec<AnyElement> = Vec::new();
+        for (i, (desc, card, both, active)) in rel_info.iter().enumerate() {
+            let toggle = |id: String, text: String, on: bool, act: Act, cx: &mut Context<Self>| {
+                div()
+                    .id(SharedString::from(id))
+                    .h(px(18.))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(rgb(if on { BLUE } else { BORDER }))
+                    .bg(rgb(if on { 0xEFF6FF } else { CARD }))
+                    .text_size(px(9.5))
+                    .text_color(rgb(TEXT))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.act(act.clone(), window, cx)))
+                    .child(text)
+                    .into_any_element()
+            };
+            rel_rows.push(
+                div()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(if *active { TEXT } else { FAINT }))
+                            .child(desc.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_size(px(9.5)).text_color(rgb(MUTED)).w(px(64.)).child(card.clone()))
+                            .child(toggle(
+                                format!("rel-dir-{i}"),
+                                if *both { "↔ Both".into() } else { "→ Single".into() },
+                                *both,
+                                Act::SetRelationship(i, json!({ "cross_filter": if *both { "single" } else { "both" } })),
+                                cx,
+                            ))
+                            .child(toggle(
+                                format!("rel-act-{i}"),
+                                if *active { "Active".into() } else { "Inactive".into() },
+                                *active,
+                                Act::SetRelationship(i, json!({ "active": !*active })),
+                                cx,
+                            ))
+                            .child(toggle(format!("rel-del-{i}"), "Delete".into(), false, Act::DeleteRelationship(i), cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         let (tables, relationships) = {
             let ws = self.ws.lock().unwrap();
             let ds = ws.ds();
@@ -2945,6 +3499,32 @@ impl AppState {
                         tables.len(),
                         relationships.len()
                     )),
+            )
+            .child(
+                div()
+                    .id("rel-manager")
+                    .absolute()
+                    .right(px(16.))
+                    .bottom(px(16.))
+                    .w(px(330.))
+                    .max_h(px(320.))
+                    .overflow_scroll()
+                    .bg(rgb(CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .rounded(px(2.))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .pb_1()
+                            .child("Manage relationships"),
+                    )
+                    .children(rel_rows),
             )
             .into_any_element()
     }
@@ -4477,78 +5057,283 @@ impl AppState {
         let Some(modal) = &self.modal else {
             return div().into_any_element();
         };
-        let focus = modal.focus.is_focused(window);
+        let kind = modal.kind;
+        let name_focused = modal.focus.is_focused(window);
+        let expr_focused = modal.expr_focus.is_focused(window);
         let name = modal.name.clone();
+        let expr = modal.expr.clone();
+        let result = modal.result.clone();
         let agg = modal.agg;
         let chosen = modal.column.clone();
-        let columns: Vec<FieldRef> = {
+        let chosen_table = modal.table.clone();
+        let name_focus = modal.focus.clone();
+        let expr_focus = modal.expr_focus.clone();
+        let (numeric_columns, tables, refs): (Vec<FieldRef>, Vec<String>, Vec<(String, String)>) = {
             let ws = self.ws.lock().unwrap();
             let ds = ws.ds();
-            ds.fields()
+            let numeric = ds
+                .fields()
                 .filter(|(_, c)| c.data_type.is_numeric())
                 .take(24)
                 .map(|(t, c)| FieldRef::new(&t.name, &c.name))
-                .collect()
+                .collect();
+            let tables = ds.tables.iter().map(|t| t.name.clone()).collect();
+            // Insertable references: measures first, then columns.
+            let mut refs: Vec<(String, String)> = ds
+                .measures
+                .iter()
+                .map(|m| (format!("[{}]", m.display()), format!("ƒx {}", m.display())))
+                .collect();
+            refs.extend(ds.fields().filter(|(_, c)| !c.hidden).map(|(t, c)| {
+                let tbl = if t.name.contains(' ') { format!("'{}'", t.name) } else { t.name.clone() };
+                (format!("{tbl}[{}]", c.name), format!("{}.{}", t.name, c.name))
+            }));
+            (numeric, tables, refs)
         };
-        let mut agg_chips: Vec<AnyElement> = Vec::new();
-        for (i, (label, _)) in AGGREGATIONS.iter().enumerate() {
-            let active = i == agg;
-            agg_chips.push(
-                div()
-                    .id(SharedString::from(format!("agg-{label}")))
-                    .h(px(24.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(rgb(if active { BLUE } else { BORDER_STRONG }))
-                    .bg(rgb(if active { 0xEFF6FF } else { CARD }))
-                    .text_size(px(10.))
-                    .text_color(rgb(TEXT))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(m) = &mut this.modal {
-                            m.agg = i;
-                        }
-                        cx.notify();
-                    }))
-                    .child(*label)
-                    .into_any_element(),
+
+        let chip = |id: SharedString, label: String, active: bool| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(2.))
+                .border_1()
+                .border_color(rgb(if active { BLUE } else { BORDER_STRONG }))
+                .bg(rgb(if active { 0xEFF6FF } else { CARD }))
+                .text_size(px(10.))
+                .text_color(rgb(TEXT))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(HOVER)))
+                .child(label)
+        };
+        let label = |t: &'static str| div().text_size(px(10.)).text_color(rgb(MUTED)).child(t);
+
+        // Mode tabs for measures: DAX formula or quick aggregation.
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        if matches!(kind, ModalKind::Measure | ModalKind::QuickMeasure) {
+            for (k, text) in [(ModalKind::Measure, "DAX formula"), (ModalKind::QuickMeasure, "Quick measure")] {
+                tabs.push(
+                    chip(SharedString::from(format!("mtab-{text}")), text.to_string(), kind == k)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.modal {
+                                m.kind = k;
+                            }
+                            this.modal_error.clear();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let key_handler = |target_expr: bool| {
+            cx.listener(move |this: &mut Self, ev: &KeyDownEvent, _, cx| {
+                let k = &ev.keystroke;
+                let Some(m) = &mut this.modal else { return };
+                let field = if target_expr { &mut m.expr } else { &mut m.name };
+                if k.key == "backspace" {
+                    field.pop();
+                } else if k.key == "enter" && !k.modifiers.shift {
+                    this.submit_measure(cx);
+                    return;
+                } else if k.key == "enter" {
+                    field.push('\n');
+                } else if k.key == "tab" {
+                    field.push_str("    ");
+                } else if let Some(ch) = &k.key_char {
+                    if !k.modifiers.control && !k.modifiers.platform {
+                        field.push_str(ch);
+                    }
+                }
+                cx.notify();
+            })
+        };
+
+        let mut body = div().p_3().flex().flex_col().gap_3();
+        if !tabs.is_empty() {
+            body = body.child(div().flex().gap_1().children(tabs));
+        }
+        if kind != ModalKind::Query {
+            let nf = name_focus.clone();
+            body = body.child(
+                div().flex().flex_col().gap_1().child(label("Name")).child(
+                    div()
+                        .track_focus(&name_focus)
+                        .on_key_down(key_handler(false))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                            nf.focus(window);
+                            cx.notify();
+                        }))
+                        .child(text_field(
+                            &name,
+                            if kind == ModalKind::Column { "e.g. Margin" } else { "e.g. Total Margin" },
+                            name_focused,
+                            28.0,
+                        )),
+                ),
             );
         }
-        let mut cols: Vec<AnyElement> = Vec::new();
-        for c in columns {
-            let active = chosen.as_ref() == Some(&c);
-            let c2 = c.clone();
-            cols.push(
+        if matches!(kind, ModalKind::Measure | ModalKind::Column) {
+            let mut table_chips: Vec<AnyElement> = Vec::new();
+            for t in &tables {
+                let t2 = t.clone();
+                table_chips.push(
+                    chip(SharedString::from(format!("mtbl-{t}")), t.clone(), chosen_table.as_deref() == Some(t.as_str()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.modal {
+                                m.table = Some(t2.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            body = body.child(
                 div()
-                    .id(SharedString::from(format!("mcol-{}", c.query_ref())))
-                    .h(px(24.))
-                    .px_2()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(2.))
-                    .cursor_pointer()
-                    .bg(rgb(if active { 0xEFF6FF } else { CARD }))
-                    .border_1()
-                    .border_color(rgb(if active { BLUE } else { BORDER }))
-                    .text_size(px(10.5))
-                    .text_color(rgb(TEXT))
-                    .hover(|d| d.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(m) = &mut this.modal {
-                            m.column = Some(c2.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(c.query_ref())
-                    .into_any_element(),
+                    .flex_col()
+                    .gap_1()
+                    .child(label(if kind == ModalKind::Column { "Table (row context)" } else { "Home table" }))
+                    .child(div().flex().flex_wrap().gap_1().children(table_chips)),
             );
+        }
+        if kind != ModalKind::QuickMeasure {
+            let ef = expr_focus.clone();
+            let placeholder = match kind {
+                ModalKind::Column => "Sales[Total Sales] - Sales[Total Cost]   ·   RELATED(Product[Product Category])",
+                ModalKind::Query => "CALCULATE([Total Sales], 'Calendar'[Year] = 2024)",
+                _ => "CALCULATE([Total Sales], SAMEPERIODLASTYEAR('Calendar'[Date]))",
+            };
+            let shown = if expr.is_empty() {
+                div().text_color(rgb(FAINT)).child(placeholder)
+            } else {
+                div().text_color(rgb(TEXT)).child(expr.clone())
+            };
+            let mut ref_chips: Vec<AnyElement> = Vec::new();
+            for (insert, text) in refs.iter().take(60) {
+                let ins = insert.clone();
+                ref_chips.push(
+                    chip(SharedString::from(format!("mref-{text}")), text.clone(), false)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(m) = &mut this.modal {
+                                m.expr.push_str(&ins);
+                                m.expr_focus.focus(window);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            body = body
+                .child(
+                    div().flex().flex_col().gap_1().child(label("DAX")).child(
+                        div()
+                            .track_focus(&expr_focus)
+                            .on_key_down(key_handler(true))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                                ef.focus(window);
+                                cx.notify();
+                            }))
+                            .min_h(px(72.))
+                            .p_2()
+                            .rounded(px(2.))
+                            .border_1()
+                            .border_color(rgb(if expr_focused { BLUE } else { BORDER_STRONG }))
+                            .bg(rgb(CARD))
+                            .text_size(px(12.))
+                            .font_family("Consolas")
+                            .cursor(gpui::CursorStyle::IBeam)
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .child(shown)
+                            .when(expr_focused, |d| d.child(div().w(px(1.)).h(px(15.)).bg(rgb(TEXT)))),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label("Insert a field or measure"))
+                        .child(
+                            div()
+                                .id("mrefs")
+                                .max_h(px(96.))
+                                .overflow_scroll()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(ref_chips),
+                        ),
+                );
+            if kind == ModalKind::Query && !result.is_empty() {
+                body = body.child(
+                    div().flex().flex_col().gap_1().child(label("Result")).child(
+                        div()
+                            .id("mresult")
+                            .max_h(px(160.))
+                            .overflow_scroll()
+                            .p_2()
+                            .bg(rgb(0xF7F6F5))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_size(px(11.))
+                            .font_family("Consolas")
+                            .text_color(rgb(TEXT))
+                            .children(result.lines().map(|l| div().child(l.to_string()))),
+                    ),
+                );
+            }
+        } else {
+            let mut agg_chips: Vec<AnyElement> = Vec::new();
+            for (i, (text, _)) in AGGREGATIONS.iter().enumerate() {
+                agg_chips.push(
+                    chip(SharedString::from(format!("agg-{text}")), text.to_string(), i == agg)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.modal {
+                                m.agg = i;
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            let mut cols: Vec<AnyElement> = Vec::new();
+            for c in numeric_columns {
+                let active = chosen.as_ref() == Some(&c);
+                let c2 = c.clone();
+                cols.push(
+                    chip(SharedString::from(format!("mcol-{}", c.query_ref())), c.query_ref(), active)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.modal {
+                                m.column = Some(c2.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            body = body
+                .child(div().flex().flex_col().gap_1().child(label("Aggregation")).child(div().flex().flex_wrap().gap_1().children(agg_chips)))
+                .child(
+                    div().flex().flex_col().gap_1().child(label("Numeric column")).child(
+                        div().id("mcols").max_h(px(168.)).overflow_scroll().flex().flex_wrap().gap_1().children(cols),
+                    ),
+                );
         }
         let error = self.modal_error.clone();
+        if !error.is_empty() {
+            body = body.child(div().text_size(px(10.5)).text_color(rgb(RED)).child(error));
+        }
+        let (title, cta) = match kind {
+            ModalKind::Measure => ("New measure", "Create"),
+            ModalKind::QuickMeasure => ("New quick measure", "Create"),
+            ModalKind::Column => ("New calculated column", "Create"),
+            ModalKind::Query => ("DAX query", "Run"),
+        };
 
         div()
             .absolute()
@@ -4562,7 +5347,7 @@ impl AppState {
             .justify_center()
             .child(
                 div()
-                    .w(px(520.))
+                    .w(px(620.))
                     .bg(rgb(CARD))
                     .border_1()
                     .border_color(rgb(BORDER_STRONG))
@@ -4578,13 +5363,7 @@ impl AppState {
                             .justify_between()
                             .border_b_1()
                             .border_color(rgb(BORDER))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child("New measure"),
-                            )
+                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(title))
                             .child(
                                 div()
                                     .id("modal-close")
@@ -4601,143 +5380,48 @@ impl AppState {
                                     .child(icons::icon(Icon::Close, 11.0, icons::MUTED)),
                             ),
                     )
-                    .child(
-                        div()
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(MUTED))
-                                            .child("Name"),
-                                    )
-                                    .child(
-                                        div()
-                                            .track_focus(&modal.focus)
-                                            .on_key_down(cx.listener(
-                                                |this, ev: &KeyDownEvent, _, cx| {
-                                                    let k = &ev.keystroke;
-                                                    if k.key == "backspace" {
-                                                        if let Some(m) = &mut this.modal {
-                                                            m.name.pop();
-                                                        }
-                                                    } else if k.key == "enter" {
-                                                        this.submit_measure(cx);
-                                                        return;
-                                                    } else if let Some(ch) = &k.key_char {
-                                                        if !k.modifiers.control
-                                                            && !k.modifiers.platform
-                                                        {
-                                                            if let Some(m) = &mut this.modal {
-                                                                m.name.push_str(ch);
-                                                            }
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                },
-                                            ))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    if let Some(m) = &this.modal {
-                                                        m.focus.focus(window);
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(text_field(
-                                                &name,
-                                                "e.g. Total Margin",
-                                                focus,
-                                                28.0,
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(MUTED))
-                                            .child("Aggregation"),
-                                    )
-                                    .child(div().flex().flex_wrap().gap_1().children(agg_chips)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .text_color(rgb(MUTED))
-                                            .child("Numeric column"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mcols")
-                                            .max_h(px(168.))
-                                            .overflow_scroll()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .children(cols),
-                                    ),
-                            )
-                            .when(!error.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(RED))
-                                        .child(error.clone()),
-                                )
-                            }),
-                    )
+                    .child(body)
                     .child(
                         div()
                             .h(px(46.))
                             .px_3()
                             .flex()
                             .items_center()
-                            .justify_end()
+                            .justify_between()
                             .gap_2()
                             .border_t_1()
                             .border_color(rgb(BORDER))
                             .child(
-                                ghost_button("measure-cancel", "Cancel").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.modal = None;
-                                        cx.notify();
-                                    },
-                                )),
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(FAINT))
+                                    .child(if kind == ModalKind::QuickMeasure { "" } else { "Enter to submit · Shift+Enter for a new line · every edit is undoable" }),
                             )
                             .child(
                                 div()
-                                    .id("measure-create")
-                                    .h(px(26.))
-                                    .px_3()
                                     .flex()
-                                    .items_center()
-                                    .rounded(px(2.))
-                                    .bg(rgb(ACCENT))
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(rgb(0xF6D45E)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.submit_measure(cx)))
-                                    .child("Create"),
+                                    .gap_2()
+                                    .child(ghost_button("measure-cancel", "Close").on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = None;
+                                        cx.notify();
+                                    })))
+                                    .child(
+                                        div()
+                                            .id("measure-create")
+                                            .h(px(26.))
+                                            .px_3()
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(2.))
+                                            .bg(rgb(ACCENT))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .cursor_pointer()
+                                            .hover(|d| d.bg(rgb(0xF6D45E)))
+                                            .on_click(cx.listener(|this, _, _, cx| this.submit_measure(cx)))
+                                            .child(cta),
+                                    ),
                             ),
                     ),
             )

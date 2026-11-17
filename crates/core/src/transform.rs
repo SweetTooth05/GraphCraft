@@ -149,7 +149,21 @@ impl Step {
                     .as_ref()
                     .map(|v| v.as_text())
                     .unwrap_or_else(|| values.iter().map(|v| v.as_text()).collect::<Vec<_>>().join(", "));
-                format!("Filtered rows: {column} {condition:?} {v}")
+                let op = match condition {
+                    CondOp::Eq => "=",
+                    CondOp::Ne => "≠",
+                    CondOp::Gt => ">",
+                    CondOp::Ge => "≥",
+                    CondOp::Lt => "<",
+                    CondOp::Le => "≤",
+                    CondOp::Contains => "contains",
+                    CondOp::StartsWith => "starts with",
+                    CondOp::EndsWith => "ends with",
+                    CondOp::NotNull => "is not blank",
+                    CondOp::IsNull => "is blank",
+                    CondOp::In => "in",
+                };
+                format!("Filtered rows: {column} {op} {v}").trim_end().to_string()
             }
             Step::ReplaceValues { column, find, replace } => {
                 format!("Replaced {} with {} in {column}", find.as_text(), replace.as_text())
@@ -164,7 +178,17 @@ impl Step {
             Step::KeepTopRows { count } => format!("Kept first {count} rows"),
             Step::SplitColumn { column, delimiter, .. } => format!("Split {column} by {delimiter:?}"),
             Step::MergeColumns { columns, name, .. } => format!("Merged {} into {name}", columns.join(", ")),
-            Step::TextTransform { column, transform } => format!("{transform} {column}"),
+            Step::TextTransform { column, transform } => {
+                let verb = match transform.to_lowercase().as_str() {
+                    "upper" | "uppercase" => "Uppercased",
+                    "lower" | "lowercase" => "Lowercased",
+                    "trim" => "Trimmed",
+                    "clean" => "Cleaned",
+                    "proper" | "capitalize" => "Capitalized",
+                    _ => "Transformed",
+                };
+                format!("{verb} {column}")
+            }
             Step::AddColumn { name, expression } => format!("Added {name} = {expression}"),
             Step::AddIndex { name, .. } => format!("Added index {name}"),
             Step::Merge { table, columns, .. } => format!("Merged {} from {table}", columns.join(", ")),

@@ -722,6 +722,18 @@ mod tests {
     }
 
     #[test]
+    fn slicer_rows_are_hit_targets() {
+        let mut ws = Workspace::demo();
+        ws.dashboard.set_active(1).unwrap();
+        let scene = ws.scene(1180.0, 760.0);
+        let h = scene
+            .hit_at(crate::scene::Point::new(72.0, 98.0))
+            .expect("a hit on the slicer's second row");
+        assert_eq!(h.visual_id, "v1");
+        assert_eq!(h.category.as_deref(), Some("Europe"));
+    }
+
+    #[test]
     fn deep_dive_page_renders() {
         let mut ws = Workspace::demo();
         ws.dashboard.set_active(1).unwrap();

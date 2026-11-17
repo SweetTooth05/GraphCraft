@@ -388,6 +388,58 @@ mod tests {
         assert_eq!(dv.categories.len(), 8);
     }
 
+    /// `cargo test --release -p graphcraft-core bench_ -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_engine_vs_join() {
+        let ds = demo_dataset();
+        let q = Query {
+            group_by: vec![FieldRef::new("Territory", "Continent"), FieldRef::new("Calendar", "Year")],
+            values: vec![
+                MeasureRef::Named("Sales.Total Margin %".into()),
+                MeasureRef::Named("Sales.Avg Order Value".into()),
+            ],
+            filters: vec![Filter::In {
+                field: FieldRef::new("Product", "Product Subcategory"),
+                values: vec![Value::Text("Hardware".into()), Value::Text("Software".into())],
+            }],
+            ..Default::default()
+        };
+        let idx = ds.index();
+        let n = 300;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(crate::query::tests_support::legacy(&ds, &q));
+        }
+        let join = t.elapsed() / n;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(super::group(&ds, &idx, &q, None, &[false, false]).unwrap());
+        }
+        let engine = t.elapsed() / n;
+        let ws = crate::workspace::Workspace::demo();
+        let _ = ws.views();
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(ws.views());
+        }
+        let cached = t.elapsed() / n;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(crate::dax_eval::evaluate(&ds, "[Sales YoY %]", &[]).unwrap());
+        }
+        let dax = t.elapsed() / n;
+        println!(
+            "rows={} join path {:?} | storage engine {:?} ({:.1}x) | 7-visual page (cached) {:?} | DAX YoY {:?}",
+            ds.table("Sales").unwrap().rows.len(),
+            join,
+            engine,
+            join.as_secs_f64() / engine.as_secs_f64(),
+            cached,
+            dax
+        );
+    }
+
     #[test]
     fn dax_measures_flow_through_visual_queries() {
         let ds = demo_dataset();
