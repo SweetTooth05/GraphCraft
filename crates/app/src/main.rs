@@ -18,6 +18,7 @@ fn main() {
         Some("render") => cmd_render(&args[1..]),
         Some("demo") => cmd_demo(&args[1..]),
         Some("tools") => cmd_tools(),
+        Some("call") => cmd_call(&args[1..]),
         Some("help") | Some("--help") | Some("-h") => print_help(),
         Some("--version") | Some("-V") => println!("graphcraft {}", env!("CARGO_PKG_VERSION")),
         _ => run_gui(&args),
@@ -32,7 +33,8 @@ fn print_help() {
          graphcraft serve [--port N] [--project FILE]  MCP over TCP + HTTP, headless\n  \
          graphcraft render --out FILE [--visual ID]    render a PNG/JSON from a project\n  \
          graphcraft demo --out FILE                    write the demo workspace JSON\n  \
-         graphcraft tools                              print the MCP tool schema\n\n\
+         graphcraft tools                              print the MCP tool schema\n  \
+         graphcraft call TOOL [JSON] [--project F] [--save F] [--png F]\n                                                run one tool headlessly\n\n\
          The desktop app also serves MCP at 127.0.0.1:8787 (TCP) and :8788 (HTTP).",
         env!("CARGO_PKG_VERSION")
     );
@@ -175,6 +177,46 @@ fn cmd_demo(args: &[String]) {
                 ws.dashboard.visuals.len(),
                 findings.len()
             );
+        }
+        Err(e) => {
+            eprintln!("graphcraft: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `graphcraft call graphcraft_evaluate_dax '{"expression":"[Total Sales]"}'`
+fn cmd_call(args: &[String]) {
+    let Some(tool) = args.first() else {
+        eprintln!("graphcraft call: missing tool name");
+        std::process::exit(2);
+    };
+    let json = args
+        .get(1)
+        .filter(|a| !a.starts_with("--"))
+        .map(|s| s.as_str())
+        .unwrap_or("{}");
+    let input: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| {
+        eprintln!("graphcraft call: invalid JSON arguments: {e}");
+        std::process::exit(2)
+    });
+    let mut ws = load_project(args);
+    match graphcraft_core::tools::call(&mut ws, tool, &input, "agent") {
+        Ok(out) => {
+            println!("{}", out.text);
+            if let Some(path) = flag(args, "--png") {
+                if let Some(png) = &out.png {
+                    if let Err(e) = std::fs::write(&path, png) {
+                        eprintln!("graphcraft: write {path}: {e}");
+                    }
+                }
+            }
+            if let Some(path) = flag(args, "--save") {
+                if let Err(e) = ws.save(&PathBuf::from(&path)) {
+                    eprintln!("graphcraft: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         Err(e) => {
             eprintln!("graphcraft: {e}");

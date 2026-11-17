@@ -250,6 +250,22 @@ pub struct DataView {
     pub reduction: Option<Reduction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Table / matrix totals, each evaluated at its own grain (so ratios
+    /// like margin % total correctly instead of being summed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<Totals>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Totals {
+    /// Grand total per value column (per series after a pivot).
+    pub grand: Vec<Value>,
+    /// Matrix row totals, aligned with `categories`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Value>,
+    /// Matrix grand total across every column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -517,6 +533,7 @@ fn finish(ds: &Dataset, q: &Query, g: Grouped, mut warnings: Vec<String>) -> Res
             rows_scanned: scanned,
         }),
         warnings,
+        totals: None,
     })
 }
 

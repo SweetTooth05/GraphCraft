@@ -108,7 +108,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             description: "Create a visual from field wells. Fields are validated against the model; a missing position is auto-placed without overlap.",
             input_schema: obj(
                 json!({
-                    "kind": s("column|bar|line|area|scatter|pie|donut|table|kpi|card"),
+                    "kind": s("column|bar|line|area|combo|scatter|pie|donut|treemap|waterfall|funnel|gauge|table|matrix|kpi|card|multi_row_card|slicer"),
                     "title": s("Title"),
                     "fields": {
                         "type": "object",
@@ -129,7 +129,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             description: "Add an empty visual (column, table, text box, …) with no fields yet. Useful for text boxes and for building a layout before binding data.",
             input_schema: obj(
                 json!({
-                    "kind": s("column|bar|line|area|scatter|pie|donut|table|kpi|card|text"),
+                    "kind": s("column|bar|line|area|combo|scatter|pie|donut|treemap|waterfall|funnel|gauge|table|matrix|kpi|card|multi_row_card|slicer|text"),
                     "title": s("Title or text box content"),
                     "w": { "type": "number" }, "h": { "type": "number" }
                 }),
@@ -1005,7 +1005,7 @@ fn create_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcom
     if bindings.is_empty() {
         return Err("provide at least one field in `fields`".into());
     }
-    if !bindings.iter().any(|b| b.role == Role::Values) && kind != VisualKind::Table {
+    if !bindings.iter().any(|b| b.role == Role::Values) && !kind.values_optional() {
         if let Some(first) = bindings.iter().position(|b| b.role == Role::Category) {
             if let Bound::Field { field } = bindings[first].bound.clone() {
                 bindings.push(crate::visual::Binding {
@@ -2325,8 +2325,8 @@ mod tests {
         )
         .unwrap();
         assert!(out.text.contains("Details"));
-        assert_eq!(ws.dashboard.items.len(), 2);
-        assert_eq!(ws.dashboard.active, 1);
+        assert_eq!(ws.dashboard.items.len(), 3);
+        assert_eq!(ws.dashboard.active, 2);
         assert_eq!(ws.dashboard.name, "Details");
         let out = call(&mut ws, "graphcraft_set_page", &json!({"index":0}), "agent").unwrap();
         assert!(out.text.contains("Sales overview"));
@@ -2335,7 +2335,7 @@ mod tests {
             call(
                 &mut ws,
                 "graphcraft_delete_page",
-                &json!({"index":1}),
+                &json!({"index":2}),
                 "agent"
             )
             .unwrap()

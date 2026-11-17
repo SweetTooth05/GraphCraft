@@ -180,7 +180,40 @@ pub fn audit(
                     });
                 }
             }
-            VisualKind::Text => {}
+            VisualKind::Text | VisualKind::Matrix | VisualKind::Combo | VisualKind::MultiRowCard => {}
+            VisualKind::Slicer => {
+                if groups > 40 {
+                    out.push(Finding {
+                        code: "long-slicer".into(),
+                        severity: Severity::Low,
+                        visual_id: Some(v.id.clone()),
+                        message: format!("'{}' lists {groups} values; a slicer this long is hard to scan.", v.title),
+                        fix: Some("Slice by a coarser field (e.g. continent instead of country) or use a hierarchy".into()),
+                    });
+                }
+            }
+            VisualKind::Funnel | VisualKind::Waterfall | VisualKind::Treemap => {
+                if groups > 15 {
+                    out.push(Finding {
+                        code: "too-many-categories".into(),
+                        severity: Severity::Medium,
+                        visual_id: Some(v.id.clone()),
+                        message: format!("'{}' has {groups} categories; this chart type reads best with a handful.", v.title),
+                        fix: Some(format!("graphcraft_set_format {{\"visual_id\":\"{}\",\"objects\":{{\"sort\":{{\"topN\":8,\"others\":true}}}}}}", v.id)),
+                    });
+                }
+            }
+            VisualKind::Gauge => {
+                if v.bindings_of(Role::Values).count() < 2 && v.format.value_max.is_none() {
+                    out.push(Finding {
+                        code: "gauge-without-target".into(),
+                        severity: Severity::Low,
+                        visual_id: Some(v.id.clone()),
+                        message: format!("'{}' has no target or maximum, so its scale is arbitrary.", v.title),
+                        fix: Some(format!("Bind a target measure as the second value of {}", v.id)),
+                    });
+                }
+            }
             VisualKind::Kpi | VisualKind::Card => {
                 if v.kind == VisualKind::Kpi && v.bindings_of(Role::Values).count() < 2 {
                     out.push(Finding {

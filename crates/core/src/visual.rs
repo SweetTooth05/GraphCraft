@@ -26,11 +26,49 @@ pub enum VisualKind {
     Kpi,
     Card,
     Text,
+    Slicer,
+    Matrix,
+    Waterfall,
+    Funnel,
+    Gauge,
+    Treemap,
+    Combo,
+    MultiRowCard,
 }
 
 impl VisualKind {
+    pub const ALL: [VisualKind; 19] = [
+        VisualKind::Column,
+        VisualKind::Bar,
+        VisualKind::Line,
+        VisualKind::Area,
+        VisualKind::Combo,
+        VisualKind::Scatter,
+        VisualKind::Pie,
+        VisualKind::Donut,
+        VisualKind::Treemap,
+        VisualKind::Waterfall,
+        VisualKind::Funnel,
+        VisualKind::Gauge,
+        VisualKind::Kpi,
+        VisualKind::Card,
+        VisualKind::MultiRowCard,
+        VisualKind::Table,
+        VisualKind::Matrix,
+        VisualKind::Slicer,
+        VisualKind::Text,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
+            VisualKind::Slicer => "Slicer",
+            VisualKind::Matrix => "Matrix",
+            VisualKind::Waterfall => "Waterfall chart",
+            VisualKind::Funnel => "Funnel",
+            VisualKind::Gauge => "Gauge",
+            VisualKind::Treemap => "Treemap",
+            VisualKind::Combo => "Line and column chart",
+            VisualKind::MultiRowCard => "Multi-row card",
             VisualKind::Column => "Column chart",
             VisualKind::Bar => "Bar chart",
             VisualKind::Line => "Line chart",
@@ -45,8 +83,41 @@ impl VisualKind {
         }
     }
 
+    /// Short label for galleries.
+    pub fn short(self) -> &'static str {
+        match self {
+            VisualKind::Column => "Column",
+            VisualKind::Bar => "Bar",
+            VisualKind::Line => "Line",
+            VisualKind::Area => "Area",
+            VisualKind::Scatter => "Scatter",
+            VisualKind::Pie => "Pie",
+            VisualKind::Donut => "Donut",
+            VisualKind::Table => "Table",
+            VisualKind::Kpi => "KPI",
+            VisualKind::Card => "Card",
+            VisualKind::Text => "Text",
+            VisualKind::Slicer => "Slicer",
+            VisualKind::Matrix => "Matrix",
+            VisualKind::Waterfall => "Waterfall",
+            VisualKind::Funnel => "Funnel",
+            VisualKind::Gauge => "Gauge",
+            VisualKind::Treemap => "Treemap",
+            VisualKind::Combo => "Combo",
+            VisualKind::MultiRowCard => "Multi-row",
+        }
+    }
+
     pub fn slug(self) -> &'static str {
         match self {
+            VisualKind::Slicer => "slicer",
+            VisualKind::Matrix => "matrix",
+            VisualKind::Waterfall => "waterfall",
+            VisualKind::Funnel => "funnel",
+            VisualKind::Gauge => "gauge",
+            VisualKind::Treemap => "treemap",
+            VisualKind::Combo => "combo",
+            VisualKind::MultiRowCard => "multi_row_card",
             VisualKind::Column => "column",
             VisualKind::Bar => "bar",
             VisualKind::Line => "line",
@@ -77,6 +148,15 @@ impl VisualKind {
             "kpi" => VisualKind::Kpi,
             "card" | "single_value" | "number" => VisualKind::Card,
             "text" | "textbox" | "text_box" | "title" => VisualKind::Text,
+            "slicer" | "filter" | "list_slicer" => VisualKind::Slicer,
+            "matrix" | "pivot" | "pivot_table" | "pivottable" => VisualKind::Matrix,
+            "waterfall" | "waterfall_chart" | "bridge" => VisualKind::Waterfall,
+            "funnel" | "funnel_chart" => VisualKind::Funnel,
+            "gauge" | "dial" => VisualKind::Gauge,
+            "treemap" | "tree_map" => VisualKind::Treemap,
+            "combo" | "line_and_column" | "line_and_clustered_column" | "linecolumn"
+            | "line_column" | "combo_chart" => VisualKind::Combo,
+            "multi_row_card" | "multirowcard" | "multi_card" | "multicard" => VisualKind::MultiRowCard,
             _ => return None,
         })
     }
@@ -89,7 +169,28 @@ impl VisualKind {
                 | VisualKind::Line
                 | VisualKind::Area
                 | VisualKind::Scatter
+                | VisualKind::Matrix
         )
+    }
+
+    /// Visuals that need a category field to make sense.
+    pub fn needs_category(self) -> bool {
+        self.is_cartesian()
+            || matches!(
+                self,
+                VisualKind::Pie
+                    | VisualKind::Donut
+                    | VisualKind::Slicer
+                    | VisualKind::Waterfall
+                    | VisualKind::Funnel
+                    | VisualKind::Treemap
+                    | VisualKind::Combo
+            )
+    }
+
+    /// Visuals that can work without any measure.
+    pub fn values_optional(self) -> bool {
+        matches!(self, VisualKind::Slicer | VisualKind::Table | VisualKind::Text)
     }
 
     pub fn is_cartesian(self) -> bool {
@@ -255,6 +356,23 @@ pub struct Format {
     pub background: Option<String>,
     #[serde(default = "yes")]
     pub rounded: bool,
+    /// Slicer state: the selected category values (empty = everything).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slicer_values: Vec<String>,
+    /// Conditional formatting for table / matrix value cells.
+    #[serde(default)]
+    pub data_bars: bool,
+    #[serde(default)]
+    pub color_scale: bool,
+    /// Table / matrix total row and column.
+    #[serde(default = "yes")]
+    pub show_totals: bool,
+    /// Treat several category fields as a drillable hierarchy.
+    #[serde(default)]
+    pub hierarchy: bool,
+    /// Values drilled into, one per hierarchy level above the current one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drill_path: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -308,6 +426,12 @@ impl Default for Format {
             show_background: true,
             background: None,
             rounded: true,
+            slicer_values: vec![],
+            data_bars: false,
+            color_scale: false,
+            show_totals: true,
+            hierarchy: false,
+            drill_path: vec![],
         }
     }
 }
@@ -490,6 +614,40 @@ pub fn apply_objects(fmt: &mut Format, objects: &serde_json::Value) -> Result<Ve
                     changed.push("plotArea.showBackground".into());
                 }
             }
+            "conditionalFormatting" => {
+                if let Some(v) = value.get("dataBars").and_then(|v| v.as_bool()) {
+                    fmt.data_bars = v;
+                    changed.push("conditionalFormatting.dataBars".into());
+                }
+                if let Some(v) = value.get("colorScale").and_then(|v| v.as_bool()) {
+                    fmt.color_scale = v;
+                    changed.push("conditionalFormatting.colorScale".into());
+                }
+            }
+            "totals" => {
+                if let Some(v) = value.get("show").and_then(|v| v.as_bool()) {
+                    fmt.show_totals = v;
+                    changed.push("totals.show".into());
+                }
+            }
+            "hierarchy" => {
+                if let Some(v) = value.get("enabled").and_then(|v| v.as_bool()) {
+                    fmt.hierarchy = v;
+                    if !v {
+                        fmt.drill_path.clear();
+                    }
+                    changed.push("hierarchy.enabled".into());
+                }
+            }
+            "slicer" => {
+                if let Some(arr) = value.get("values").and_then(|v| v.as_array()) {
+                    fmt.slicer_values = arr
+                        .iter()
+                        .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+                        .collect();
+                    changed.push("slicer.values".into());
+                }
+            }
             other => return Err(format!("unknown format object {other:?}")),
         }
     }
@@ -533,12 +691,59 @@ impl Visual {
         self.bindings.iter().filter(move |b| b.role == role)
     }
 
+    pub fn category_fields(&self) -> Vec<FieldRef> {
+        self.bindings_of(Role::Category)
+            .filter_map(|b| match &b.bound {
+                Bound::Field { field } => Some(field.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Current hierarchy level when drilling is enabled.
+    pub fn drill_level(&self) -> Option<usize> {
+        let n = self.category_fields().len();
+        (self.format.hierarchy && n > 1).then(|| self.format.drill_path.len().min(n - 1))
+    }
+
+    /// The page filter a slicer contributes to the other visuals.
+    pub fn slicer_filter(&self) -> Option<Filter> {
+        if self.kind != VisualKind::Slicer || self.format.slicer_values.is_empty() {
+            return None;
+        }
+        let field = self.category_fields().into_iter().next()?;
+        Some(Filter::In {
+            field,
+            values: self
+                .format
+                .slicer_values
+                .iter()
+                .map(|s| match s.parse::<f64>() {
+                    Ok(n) => Value::Number(n),
+                    Err(_) => Value::Text(s.clone()),
+                })
+                .collect(),
+        })
+    }
+
     pub fn query(&self) -> Query {
         let mut group_by = Vec::new();
-        for b in self.bindings_of(Role::Category) {
-            if let Bound::Field { field } = &b.bound {
-                group_by.push(field.clone());
+        let mut drill_filters = Vec::new();
+        let cats = self.category_fields();
+        if let Some(level) = self.drill_level() {
+            // Drill down: group by one level, filtered to the drilled path.
+            for (i, v) in self.format.drill_path.iter().take(level).enumerate() {
+                drill_filters.push(Filter::Eq {
+                    field: cats[i].clone(),
+                    value: match v.parse::<f64>() {
+                        Ok(n) => Value::Number(n),
+                        Err(_) => Value::Text(v.clone()),
+                    },
+                });
             }
+            group_by.push(cats[level].clone());
+        } else {
+            group_by.extend(cats);
         }
         if self.kind.supports_series() {
             for b in self.bindings_of(Role::Series) {
@@ -598,10 +803,19 @@ impl Visual {
                 SortMode::Natural => None,
             }
         };
+        // Without a measure there is nothing to sort by value.
+        let order_by = match order_by {
+            Some(OrderBy::Measure { dir, .. }) if values.is_empty() => {
+                Some(OrderBy::Category { index: 0, dir: if dir == SortDir::Desc && self.kind != VisualKind::Slicer { SortDir::Desc } else { SortDir::Asc } })
+            }
+            other => other,
+        };
+        let mut filters = self.filters.clone();
+        filters.extend(drill_filters);
         Query {
             group_by,
             values,
-            filters: self.filters.clone(),
+            filters,
             order_by,
             top_n: self.format.top_n,
             others: self.format.others,
@@ -642,9 +856,15 @@ impl Visual {
         let mut dv = execute(ds, &q, highlight.as_deref())?;
 
         // Assign Power BI style roles to the returned columns.
+        let n_series = if self.kind.supports_series() {
+            self.bindings_of(Role::Series).count()
+        } else {
+            0
+        };
+        let n_cats = q.group_by.len().saturating_sub(n_series);
         for (i, col) in dv.columns.iter_mut().enumerate() {
             if i < q.group_by.len() {
-                col.roles = vec![if i < self.bindings_of(Role::Category).count() {
+                col.roles = vec![if i < n_cats {
                     "Category".into()
                 } else {
                     "Series".into()
@@ -662,8 +882,73 @@ impl Visual {
                 _ => None,
             })
             .collect();
-        if self.kind.supports_series() && !series_fields.is_empty() && !dv.categories.is_empty() {
-            dv = pivot_series(dv, self.bindings_of(Role::Category).count());
+        let category_count = q.group_by.len() - if self.kind.supports_series() { series_fields.len() } else { 0 };
+        let pivoted = self.kind.supports_series() && !series_fields.is_empty() && !dv.categories.is_empty();
+        if pivoted {
+            dv = pivot_series(dv, category_count);
+        }
+
+        // Totals at their own grain (Power BI evaluates the measure again for
+        // the total row instead of summing the cells).
+        if matches!(self.kind, VisualKind::Table | VisualKind::Matrix)
+            && self.format.show_totals
+            && !q.values.is_empty()
+            && !dv.categories.is_empty()
+        {
+            let mut totals = crate::query::Totals::default();
+            let grand_q = Query {
+                group_by: if pivoted { series_fields.clone() } else { vec![] },
+                order_by: None,
+                top_n: None,
+                others: false,
+                ..q.clone()
+            };
+            if let Ok(g) = execute(ds, &grand_q, None) {
+                totals.grand = if pivoted {
+                    // One total per pivoted series column, matched by name.
+                    dv.series
+                        .iter()
+                        .map(|s| {
+                            g.categories
+                                .iter()
+                                .position(|c| c.first().map(|v| v.as_text()) == Some(s.name.clone()))
+                                .and_then(|i| g.series.first().and_then(|x| x.values.get(i).cloned()))
+                                .unwrap_or(Value::Null)
+                        })
+                        .collect()
+                } else {
+                    g.series.iter().map(|s| s.values.first().cloned().unwrap_or(Value::Null)).collect()
+                };
+            }
+            if pivoted {
+                let row_q = Query {
+                    group_by: q.group_by[..category_count].to_vec(),
+                    order_by: None,
+                    top_n: None,
+                    others: false,
+                    ..q.clone()
+                };
+                if let Ok(r) = execute(ds, &row_q, None) {
+                    let mut by_key: HashMap<Vec<crate::value::ValueKey>, Value> = HashMap::new();
+                    for (i, c) in r.categories.iter().enumerate() {
+                        let k = c.iter().cloned().map(crate::value::ValueKey).collect();
+                        by_key.insert(k, r.series.first().and_then(|s| s.values.get(i).cloned()).unwrap_or(Value::Null));
+                    }
+                    totals.rows = dv
+                        .categories
+                        .iter()
+                        .map(|c| {
+                            let k: Vec<_> = c.iter().cloned().map(crate::value::ValueKey).collect();
+                            by_key.get(&k).cloned().unwrap_or(Value::Null)
+                        })
+                        .collect();
+                }
+                let corner_q = Query { group_by: vec![], order_by: None, top_n: None, others: false, ..q.clone() };
+                totals.corner = execute(ds, &corner_q, None)
+                    .ok()
+                    .and_then(|c| c.series.first().and_then(|s| s.values.first().cloned()));
+            }
+            dv.totals = Some(totals);
         }
         let _ = &mut q;
         Ok(dv)
@@ -776,9 +1061,11 @@ fn pivot_series(dv: DataView, category_count: usize) -> DataView {
             query_ref: format!("{}[{}]", value_col.query_ref, name),
             roles: vec!["Values".into()],
             dtype: Some(DataType::Decimal),
+            // The measure's format, not the pivoted series field's.
             format: dv
                 .columns
-                .get(category_count)
+                .iter()
+                .find(|c| c.is_measure)
                 .and_then(|c| c.format.clone()),
             is_measure: true,
             group: None,

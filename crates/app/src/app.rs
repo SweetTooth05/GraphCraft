@@ -177,7 +177,7 @@ pub struct AppState {
     selected: Option<String>,
     hover: Option<Hover>,
     drag: Option<Drag>,
-    scene: Option<Scene>,
+    scene: Option<std::sync::Arc<Scene>>,
     scene_rev: u64,
     scene_sel: String,
     scene_size: (f32, f32),
@@ -919,7 +919,7 @@ impl AppState {
     // Canvas
     // ---------------------------------------------------------------------
 
-    fn ensure_scene(&mut self, width: f32, height: f32) -> Scene {
+    fn ensure_scene(&mut self, width: f32, height: f32) -> std::sync::Arc<Scene> {
         let (rev, sel) = {
             let ws = self.ws.lock().unwrap();
             let sel = ws
@@ -937,14 +937,14 @@ impl AppState {
             || (height - self.scene_size.1).abs() > 0.5;
         if stale {
             let ws = self.ws.lock().unwrap();
-            self.scene = Some(ws.scene(width, height));
+            self.scene = Some(std::sync::Arc::new(ws.scene(width, height)));
             self.scene_rev = rev;
             self.scene_sel = sel;
             self.scene_size = (width, height);
         }
         self.scene
             .clone()
-            .unwrap_or_else(|| Scene::new(width, height, "#fff"))
+            .unwrap_or_else(|| std::sync::Arc::new(Scene::new(width, height, "#fff")))
     }
 
     fn canvas_point(view: View, p: Point<Pixels>) -> Point<f32> {
@@ -1009,8 +1009,52 @@ impl AppState {
                     orig: Rect::new(v.x, v.y, v.w, v.h),
                     changed: false,
                 });
-            } else if let Some(h) = hit {
-                if let Some(cat) = h.category {
+            } else if let Some(h) = hit.filter(|h| h.visual_id == v.id) {
+                if v.kind == VisualKind::Slicer {
+                    // Slicer: toggle the value; the slicer filters the page.
+                    if let Some(cat) = h.category {
+                        let id = v.id.clone();
+                        let _ = self.ws.lock().unwrap().apply(
+                            "human",
+                            "graphcraft_set_slicer",
+                            format!("Toggled slicer value {cat}"),
+                            None,
+                            |w| {
+                                if let Some(s) = w.dashboard.get_mut(&id) {
+                                    let vals = &mut s.format.slicer_values;
+                                    if let Some(i) = vals.iter().position(|x| x.eq_ignore_ascii_case(&cat)) {
+                                        vals.remove(i);
+                                    } else {
+                                        vals.push(cat.clone());
+                                    }
+                                }
+                                Ok(())
+                            },
+                        );
+                        self.scene = None;
+                    }
+                } else if let Some((level, cat)) = v
+                    .drill_level()
+                    .filter(|l| l + 1 < v.category_fields().len())
+                    .zip(h.category.clone())
+                {
+                    // Hierarchy: clicking a member drills into it.
+                    let id = v.id.clone();
+                    let _ = self.ws.lock().unwrap().apply(
+                        "human",
+                        "graphcraft_drill",
+                        format!("Drilled into {cat}"),
+                        None,
+                        |w| {
+                            if let Some(s) = w.dashboard.get_mut(&id) {
+                                s.format.drill_path.truncate(level);
+                                s.format.drill_path.push(cat.clone());
+                            }
+                            Ok(())
+                        },
+                    );
+                    self.scene = None;
+                } else if let Some(cat) = h.category {
                     let field = v.bindings_of(Role::Category).find_map(|b| match &b.bound {
                         Bound::Field { field } => Some(field.clone()),
                         _ => None,
@@ -3381,21 +3425,9 @@ impl AppState {
     fn viz_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let visual = self.selected_visual();
         let active_kind = visual.as_ref().map(|v| v.kind);
-        let kinds = [
-            (VisualKind::Column, "Column"),
-            (VisualKind::Bar, "Bar"),
-            (VisualKind::Line, "Line"),
-            (VisualKind::Area, "Area"),
-            (VisualKind::Scatter, "Scatter"),
-            (VisualKind::Pie, "Pie"),
-            (VisualKind::Donut, "Donut"),
-            (VisualKind::Table, "Table"),
-            (VisualKind::Kpi, "KPI"),
-            (VisualKind::Card, "Card"),
-            (VisualKind::Text, "Text"),
-        ];
         let mut gallery: Vec<AnyElement> = Vec::new();
-        for (kind, label) in kinds {
+        for kind in VisualKind::ALL {
+            let label = kind.label();
             let active = active_kind == Some(kind);
             let act = if visual.is_some() {
                 Act::SetKind(kind)

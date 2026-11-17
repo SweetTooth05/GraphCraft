@@ -109,12 +109,13 @@ const UNDO_LIMIT: usize = 100;
 impl Workspace {
     pub fn demo() -> Workspace {
         let ds = demo_dataset();
-        let dashboard = demo_dashboard();
+        let mut pages = Pages::new(demo_dashboard());
+        pages.items.push(demo_deep_dive());
         Workspace {
             name: "Contoso Sales".into(),
             datasets: vec![ds],
             active_dataset: 0,
-            dashboard: Pages::new(dashboard),
+            dashboard: pages,
             actions: vec![ActionRecord {
                 seq: 1,
                 at: now_millis(),
@@ -311,29 +312,42 @@ impl Workspace {
         };
         let model_key = self.model_key();
         let page_filters = &self.dashboard.filters;
+        // Slicers filter every other visual on the page.
+        let slicers: Vec<(&str, crate::query::Filter)> = self
+            .dashboard
+            .visuals
+            .iter()
+            .filter_map(|v| v.slicer_filter().map(|f| (v.id.as_str(), f)))
+            .collect();
         let mut cache = self.view_cache.0.lock().unwrap();
         let out: Vec<(String, DataView)> = self
             .dashboard
             .visuals
             .iter()
             .filter_map(|v| {
+                let mut extra: Vec<crate::query::Filter> = page_filters.clone();
+                extra.extend(
+                    slicers
+                        .iter()
+                        .filter(|(id, _)| *id != v.id)
+                        .map(|(_, f)| f.clone()),
+                );
                 let mut h = rustc_hash::FxHasher::default();
                 h.write_u64(model_key);
-                hash_into(&mut h, &(&v.id, &v.kind, &v.bindings, &v.format, &v.filters));
+                hash_into(&mut h, &(&v.id, &v.kind, &v.bindings, &v.format, &v.filters, &extra));
                 let key = h.finish();
                 if let Some((k, dv)) = cache.get(&v.id) {
                     if *k == key {
                         return Some((v.id.clone(), dv.clone()));
                     }
                 }
-                let dv = if page_filters.is_empty() {
+                let dv = if extra.is_empty() {
                     v.data_view(ds, sel)
                 } else {
-                    // Page filters apply on top of the visual's own filters.
+                    // Page and slicer filters apply on top of the visual's own.
                     let mut visual = v.clone();
-                    let mut filters = page_filters.clone();
-                    filters.extend(visual.filters.iter().cloned());
-                    visual.filters = filters;
+                    extra.extend(visual.filters.iter().cloned());
+                    visual.filters = extra;
                     visual.data_view(ds, sel)
                 }
                 .ok()?;
@@ -396,6 +410,9 @@ impl Workspace {
         let text =
             std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let mut ws: Workspace = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
+        for ds in &mut ws.datasets {
+            ds.restore_types();
+        }
         ws.path = Some(path.to_string_lossy().to_string());
         if ws.next_seq == 0 {
             ws.next_seq = ws.actions.iter().map(|a| a.seq).max().unwrap_or(1) + 1;
@@ -575,9 +592,148 @@ pub fn demo_dashboard() -> Dashboard {
     d
 }
 
+/// Second demo page: slicer, DAX time intelligence, matrix with conditional
+/// formatting and the rest of the core visual set.
+pub fn demo_deep_dive() -> Dashboard {
+    let mut d = Dashboard {
+        name: "Deep dive".into(),
+        canvas_width: 1180.0,
+        canvas_height: 760.0,
+        theme: "powerbi".into(),
+        ..Default::default()
+    };
+    let measure = |name: &str| Bound::Measure {
+        measure: MeasureRef::Named(name.into()),
+    };
+    let dim = |t: &str, c: &str| Bound::Field {
+        field: FieldRef::new(t, c),
+    };
+    let mut add = |kind: VisualKind, title: &str, rect: (f32, f32, f32, f32), bindings: Vec<(Role, Bound)>, f: Format| {
+        let id = d.new_id();
+        d.visuals.push(Visual {
+            id,
+            kind,
+            title: title.into(),
+            bindings: bindings.into_iter().map(|(role, bound)| Binding { role, bound }).collect(),
+            format: f,
+            x: rect.0,
+            y: rect.1,
+            w: rect.2,
+            h: rect.3,
+            note: None,
+            filters: vec![],
+        });
+    };
+    let fmt = Format::default;
+    add(VisualKind::Slicer, "Continent", (16.0, 16.0, 200.0, 420.0), vec![(Role::Category, dim("Territory", "Continent"))], fmt());
+    add(
+        VisualKind::MultiRowCard,
+        "Headline",
+        (232.0, 16.0, 440.0, 170.0),
+        vec![
+            (Role::Values, measure("Sales.Total Sales")),
+            (Role::Values, measure("Sales.Total Margin %")),
+            (Role::Values, measure("Sales.Avg Order Value")),
+        ],
+        fmt(),
+    );
+    add(
+        VisualKind::Gauge,
+        "2024 YTD vs last year",
+        (688.0, 16.0, 220.0, 170.0),
+        vec![(Role::Values, measure("Sales.Sales YTD")), (Role::Values, measure("Sales.Sales PY"))],
+        fmt(),
+    );
+    add(
+        VisualKind::Funnel,
+        "Units by line",
+        (924.0, 16.0, 240.0, 170.0),
+        vec![(Role::Category, dim("Product", "Product Subcategory")), (Role::Values, measure("Sales.Order Quantity"))],
+        fmt(),
+    );
+    add(
+        VisualKind::Combo,
+        "Revenue and margin % by month",
+        (232.0, 202.0, 440.0, 234.0),
+        vec![
+            (Role::Category, dim("Calendar", "Month")),
+            (Role::Values, measure("Sales.Total Sales")),
+            (Role::Values, measure("Sales.Total Margin %")),
+        ],
+        Format {
+            sort: crate::visual::SortMode::CategoryAsc,
+            sort_by_field: Some(FieldRef::new("Calendar", "Month Index")),
+            ..fmt()
+        },
+    );
+    add(
+        VisualKind::Waterfall,
+        "Margin contribution by brand",
+        (688.0, 202.0, 476.0, 234.0),
+        vec![(Role::Category, dim("Product", "Product Category")), (Role::Values, measure("Sales.Total Margin"))],
+        Format {
+            data_labels: true,
+            ..fmt()
+        },
+    );
+    add(
+        VisualKind::Matrix,
+        "Revenue by continent and year",
+        (16.0, 452.0, 656.0, 292.0),
+        vec![
+            (Role::Category, dim("Territory", "Continent")),
+            (Role::Series, dim("Calendar", "Year")),
+            (Role::Values, measure("Sales.Total Sales")),
+        ],
+        Format {
+            color_scale: true,
+            sort: crate::visual::SortMode::CategoryAsc,
+            ..fmt()
+        },
+    );
+    add(
+        VisualKind::Treemap,
+        "Revenue by product",
+        (688.0, 452.0, 476.0, 292.0),
+        vec![(Role::Category, dim("Product", "Product")), (Role::Values, measure("Sales.Total Sales"))],
+        fmt(),
+    );
+    d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_survive_save_and_load() {
+        let mut ws = Workspace::demo();
+        let dir = std::env::temp_dir().join("graphcraft-dates-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ws.json");
+        ws.save(&path).unwrap();
+        let loaded = Workspace::load(&path).unwrap();
+        let cal = loaded.ds().table("Calendar").unwrap();
+        assert!(matches!(cal.rows[0][0], crate::value::Value::Date(_)));
+        let ytd = crate::dax_eval::evaluate(loaded.ds(), "[Sales YTD]", &[]).unwrap();
+        let orig = crate::dax_eval::evaluate(ws.ds(), "[Sales YTD]", &[]).unwrap();
+        assert!((ytd.as_f64().unwrap() - orig.as_f64().unwrap()).abs() < 1e-6);
+        assert!(ytd.as_f64().unwrap() > 1.0);
+    }
+
+    #[test]
+    fn deep_dive_page_renders() {
+        let mut ws = Workspace::demo();
+        ws.dashboard.set_active(1).unwrap();
+        let views = ws.views();
+        assert_eq!(views.len(), ws.dashboard.visuals.len(), "every visual answers");
+        for (id, dv) in &views {
+            assert!(dv.warnings.is_empty(), "{id}: {:?}", dv.warnings);
+        }
+        let scene = ws.scene(1180.0, 760.0);
+        assert!(scene.hits.len() > 30);
+        assert!(!ws.audit().iter().any(|f| f.code == "overlapping-visuals"));
+    }
 
     #[test]
     fn demo_dashboard_renders_every_visual() {
@@ -661,13 +817,13 @@ mod tests {
     #[test]
     fn pages_are_independent_and_undoable() {
         let mut ws = Workspace::demo();
-        assert_eq!(ws.dashboard.items.len(), 1);
+        assert_eq!(ws.dashboard.items.len(), 2);
         ws.apply("human", "graphcraft_add_page", "add page", None, |w| {
             let idx = w.dashboard.add("Details");
             w.dashboard.set_active(idx)
         })
         .unwrap();
-        assert_eq!(ws.dashboard.items.len(), 2);
+        assert_eq!(ws.dashboard.items.len(), 3);
         assert_eq!(ws.dashboard.name, "Details");
         assert!(ws.dashboard.visuals.is_empty());
 
@@ -693,13 +849,13 @@ mod tests {
 
         ws.dashboard.set_active(0).unwrap();
         assert_eq!(ws.dashboard.visuals.len(), 7);
-        ws.dashboard.set_active(1).unwrap();
+        ws.dashboard.set_active(2).unwrap();
         assert_eq!(ws.dashboard.visuals.len(), 1);
 
         ws.undo().unwrap();
         assert_eq!(ws.dashboard.visuals.len(), 0);
         ws.undo().unwrap();
-        assert_eq!(ws.dashboard.items.len(), 1);
+        assert_eq!(ws.dashboard.items.len(), 2);
     }
 
     #[test]

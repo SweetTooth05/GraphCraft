@@ -358,6 +358,36 @@ impl Dataset {
         self.cache.get_or_build(self)
     }
 
+    /// `Value` serialises dates as plain numbers (untagged), so a freshly
+    /// deserialised dataset holds numbers in date columns. Restore them.
+    pub fn restore_types(&mut self) {
+        fn fix(columns: &[Column], rows: &mut [Vec<Value>]) {
+            let temporal: Vec<usize> = columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.data_type.is_temporal())
+                .map(|(i, _)| i)
+                .collect();
+            if temporal.is_empty() {
+                return;
+            }
+            for row in rows {
+                for &i in &temporal {
+                    if let Some(Value::Number(n)) = row.get(i) {
+                        row[i] = Value::Date(*n as i64);
+                    }
+                }
+            }
+        }
+        for t in &mut self.tables {
+            fix(&t.columns, &mut t.rows);
+            if let Some(src) = &mut t.source {
+                fix(&src.columns, &mut src.rows);
+            }
+        }
+        self.invalidate();
+    }
+
     /// Call after editing cells in place so cached indexes are rebuilt.
     pub fn invalidate(&mut self) {
         self.version = self.version.wrapping_add(1);

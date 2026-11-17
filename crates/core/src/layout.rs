@@ -78,13 +78,24 @@ pub fn build_visual(visual: &Visual, dv: &DataView, theme: &Theme, w: f32, h: f3
         VisualKind::Scatter => scatter(&mut scene, visual, dv, theme, body),
         VisualKind::Pie => pie(&mut scene, visual, dv, theme, body, false),
         VisualKind::Donut => pie(&mut scene, visual, dv, theme, body, true),
-        VisualKind::Table => table(&mut scene, visual, dv, theme, body),
+        VisualKind::Table => extra::grid(&mut scene, visual, dv, theme, body, false),
+        VisualKind::Matrix => extra::grid(&mut scene, visual, dv, theme, body, true),
         VisualKind::Kpi => kpi(&mut scene, visual, dv, theme, body, true),
         VisualKind::Card => kpi(&mut scene, visual, dv, theme, body, false),
         VisualKind::Text => text_box(&mut scene, visual, theme, body),
+        VisualKind::Slicer => extra::slicer(&mut scene, visual, dv, theme, body),
+        VisualKind::Waterfall => extra::waterfall(&mut scene, visual, dv, theme, body),
+        VisualKind::Funnel => extra::funnel(&mut scene, visual, dv, theme, body),
+        VisualKind::Gauge => extra::gauge(&mut scene, visual, dv, theme, body),
+        VisualKind::Treemap => extra::treemap(&mut scene, visual, dv, theme, body),
+        VisualKind::Combo => extra::combo(&mut scene, visual, dv, theme, body),
+        VisualKind::MultiRowCard => extra::multi_row_card(&mut scene, visual, dv, theme, body),
     }
     scene
 }
+
+mod extra;
+pub use extra::squarify;
 
 fn series_color(visual: &Visual, theme: &Theme, i: usize) -> String {
     if let Some(c) = visual.format.colors.get(i) {
@@ -1315,160 +1326,6 @@ fn arc_bbox(cx: f32, cy: f32, r: f32, start: f32, sweep: f32) -> (f32, f32, f32,
     let miny = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
     let maxy = pts.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
     (minx, miny, (maxx - minx).max(1.0), (maxy - miny).max(1.0))
-}
-
-// ---------------------------------------------------------------------------
-// Table
-// ---------------------------------------------------------------------------
-
-fn table(scene: &mut Scene, visual: &Visual, dv: &DataView, theme: &Theme, body: Rect) {
-    if dv.columns.is_empty() {
-        empty_state(scene, theme, body, "Add fields");
-        return;
-    }
-    let row_h = 22.0;
-    let header_h = 24.0;
-    let max_rows = (((body.h - header_h) / row_h).floor() as usize).max(1);
-    let rows = dv.categories.len().min(max_rows);
-
-    let mut widths: Vec<f32> = Vec::new();
-    for (ci, col) in dv.columns.iter().enumerate() {
-        let head_w = text_width(&col.display, 10.0) + 12.0;
-        let mut max_w = head_w;
-        for r in 0..rows.min(60) {
-            let cell = if ci < dv.categories[r].len() {
-                let v = &dv.categories[r][ci];
-                format_value(v, col.format.as_deref(), v.type_of())
-            } else {
-                let si = ci.saturating_sub(dv.categories[r].len());
-                let v = dv
-                    .series
-                    .get(si)
-                    .and_then(|s| s.values.get(r))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                format_value(&v, col.format.as_deref(), v.type_of())
-            };
-            max_w = max_w.max(text_width(&cell, 10.0) + 12.0);
-        }
-        widths.push(max_w.min(body.w * 0.5));
-    }
-    let total_w: f32 = widths.iter().sum();
-    if total_w > body.w {
-        let scale = body.w / total_w;
-        for w in &mut widths {
-            *w *= scale;
-        }
-    }
-    let mut x = body.x;
-    scene.push(Item::Rect {
-        rect: Rect::new(
-            body.x,
-            body.y,
-            body.w.min(widths.iter().sum::<f32>()),
-            header_h,
-        ),
-        fill: Some(theme.background.clone()),
-        stroke: None,
-        stroke_width: 0.0,
-        radius: 0.0,
-        opacity: 1.0,
-    });
-    for (ci, col) in dv.columns.iter().enumerate() {
-        scene.push(Item::text_bold(
-            x + 8.0,
-            body.y + header_h / 2.0,
-            truncate_to_width(&col.display, 10.0, widths[ci] - 10.0),
-            10.0,
-            &theme.muted,
-            Anchor::Start,
-        ));
-        x += widths[ci];
-    }
-    scene.push(Item::line(
-        vec![
-            Point::new(body.x, body.y + header_h),
-            Point::new(body.x + widths.iter().sum::<f32>(), body.y + header_h),
-        ],
-        theme.grid.clone(),
-        1.0,
-    ));
-    let table_has_selection = has_any_highlight(dv);
-    for r in 0..rows {
-        let y = body.y + header_h + r as f32 * row_h;
-        let row_dim = if table_has_selection
-            && !dv
-                .series
-                .iter()
-                .any(|s| s.highlights.get(r).copied().flatten().is_some())
-        {
-            0.35
-        } else {
-            1.0
-        };
-        if r % 2 == 1 {
-            scene.push(Item::Rect {
-                rect: Rect::new(body.x, y, widths.iter().sum::<f32>(), row_h),
-                fill: Some(theme.background.clone()),
-                stroke: None,
-                stroke_width: 0.0,
-                radius: 0.0,
-                opacity: 0.6,
-            });
-        }
-        let mut cx = body.x;
-        for (ci, col) in dv.columns.iter().enumerate() {
-            let (val, is_num) = if ci < dv.categories[r].len() {
-                (
-                    dv.categories[r][ci].clone(),
-                    dv.categories[r][ci].as_f64().is_some(),
-                )
-            } else {
-                let si = ci.saturating_sub(dv.categories[r].len());
-                let s = dv.series.get(si);
-                let v = s
-                    .and_then(|s| s.values.get(r))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                (v, true)
-            };
-            let text = format_value(&val, col.format.as_deref(), val.type_of());
-            let text = truncate_to_width(&text, 10.0, widths[ci] - 12.0);
-            let anchor = if is_num { Anchor::End } else { Anchor::Start };
-            let tx = if is_num {
-                cx + widths[ci] - 8.0
-            } else {
-                cx + 8.0
-            };
-            let mut item = Item::text(tx, y + row_h / 2.0, text, 10.0, &theme.text, anchor);
-            if row_dim < 1.0 {
-                if let Item::Text { opacity, .. } = &mut item {
-                    *opacity = row_dim;
-                }
-            }
-            scene.push(item);
-            cx += widths[ci];
-        }
-        scene.hits.push(Hit {
-            rect: Rect::new(body.x, y, widths.iter().sum::<f32>(), row_h),
-            visual_id: visual.id.clone(),
-            category: Some(category_label(dv, r, 0)),
-            series: None,
-            value: None,
-            label: None,
-            extra: vec![],
-        });
-    }
-    if dv.categories.len() > rows {
-        scene.push(Item::text(
-            body.x,
-            body.bottom() - 4.0,
-            format!("{} of {} rows", rows, dv.categories.len()),
-            9.0,
-            &theme.muted,
-            Anchor::Start,
-        ));
-    }
 }
 
 // ---------------------------------------------------------------------------

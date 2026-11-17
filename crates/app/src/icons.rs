@@ -622,6 +622,58 @@ fn chart(p: &mut Pen, kind: VisualKind, tint: Rgba) {
             p.glyph(3.0, 1.5, "T", 18.0);
             p.line(&[(4.0, 19.0), (20.0, 19.0)], 1.2);
         }
+        VisualKind::Slicer => {
+            p.outline(3.0, 4.0, 5.0, 5.0, 1.0, 1.2);
+            p.rrect_c(3.0, 11.0, 5.0, 5.0, 1.0, blue);
+            p.outline(3.0, 18.0, 4.0, 4.0, 1.0, 1.2);
+            p.line(&[(10.5, 6.5), (21.0, 6.5)], 1.4);
+            p.line(&[(10.5, 13.5), (19.0, 13.5)], 1.4);
+            p.line(&[(10.5, 20.0), (17.0, 20.0)], 1.4);
+        }
+        VisualKind::Matrix => {
+            p.outline(2.5, 3.5, 19.0, 17.0, 1.0, 1.3);
+            p.rrect_c(2.5, 3.5, 19.0, 5.0, 0.6, blue);
+            p.rrect_c(2.5, 3.5, 6.0, 17.0, 0.6, blue);
+            p.line(&[(8.5, 14.0), (21.5, 14.0)], 1.0);
+            p.line(&[(15.0, 8.5), (15.0, 20.5)], 1.0);
+        }
+        VisualKind::Waterfall => {
+            p.rrect_c(3.0, 8.0, 4.0, 13.0, 0.6, blue);
+            p.rrect_c(8.0, 5.0, 4.0, 4.0, 0.6, gpui::rgb(0x1AAB40));
+            p.rrect_c(13.0, 5.0, 4.0, 6.0, 0.6, gpui::rgb(0xD64554));
+            p.rrect_c(18.0, 11.0, 4.0, 10.0, 0.6, yellow);
+            p.line(&[(2.5, 21.5), (21.5, 21.5)], 1.0);
+        }
+        VisualKind::Funnel => {
+            p.rrect_c(2.0, 4.0, 20.0, 4.0, 0.6, blue);
+            p.rrect_c(5.0, 10.0, 14.0, 4.0, 0.6, blue);
+            p.rrect_c(8.0, 16.0, 8.0, 4.0, 0.6, yellow);
+        }
+        VisualKind::Gauge => {
+            p.ring(12.0, 16.0, 9.0, 3.0);
+            p.line(&[(12.0, 16.0), (17.0, 9.0)], 1.8);
+            p.circle_c(12.0, 16.0, 1.8, yellow);
+        }
+        VisualKind::Treemap => {
+            p.rrect_c(2.5, 3.5, 11.0, 17.0, 0.6, blue);
+            p.rrect_c(14.5, 3.5, 7.0, 9.0, 0.6, yellow);
+            p.rrect_c(14.5, 13.5, 7.0, 7.0, 0.6, blue);
+        }
+        VisualKind::Combo => {
+            p.rrect_c(3.0, 12.0, 4.0, 9.0, 0.6, blue);
+            p.rrect_c(10.0, 9.0, 4.0, 12.0, 0.6, blue);
+            p.rrect_c(17.0, 14.0, 4.0, 7.0, 0.6, blue);
+            p.line(&[(4.0, 9.0), (11.0, 5.0), (19.0, 8.0)], 1.6);
+            p.circle_c(11.0, 5.0, 1.5, yellow);
+        }
+        VisualKind::MultiRowCard => {
+            p.rrect_c(3.0, 4.0, 2.0, 6.0, 1.0, blue);
+            p.line(&[(7.0, 5.5), (20.0, 5.5)], 1.6);
+            p.line(&[(7.0, 9.0), (15.0, 9.0)], 1.0);
+            p.rrect_c(3.0, 14.0, 2.0, 6.0, 1.0, yellow);
+            p.line(&[(7.0, 15.5), (20.0, 15.5)], 1.6);
+            p.line(&[(7.0, 19.0), (15.0, 19.0)], 1.0);
+        }
     }
     let _ = tint;
 }

@@ -2,7 +2,7 @@
 
 use crate::dataset::{Dataset, FieldRef};
 use crate::query::Filter;
-use crate::visual::{Role, Visual, VisualKind};
+use crate::visual::{Role, Visual};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::ops::{Deref, DerefMut};
 
@@ -116,10 +116,10 @@ impl Dashboard {
             }
             let categories = v.bindings_of(Role::Category).count();
             let values = v.bindings_of(Role::Values).count();
-            if values == 0 {
+            if values == 0 && !v.kind.values_optional() {
                 issues.push(format!("{} has no value field", v.id));
             }
-            if v.kind.is_cartesian() || matches!(v.kind, VisualKind::Pie | VisualKind::Donut) {
+            if v.kind.needs_category() {
                 if categories == 0 {
                     issues.push(format!("{} needs a category field", v.id));
                 }

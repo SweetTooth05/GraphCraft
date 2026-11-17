@@ -98,6 +98,24 @@ pub(super) fn defs() -> Vec<ToolDef> {
             ),
         },
         ToolDef {
+            name: "graphcraft_set_slicer",
+            title: "Set slicer selection",
+            description: "Select values in a slicer visual. The slicer filters every other visual on the page (it is not filtered by itself). An empty list clears it.",
+            input_schema: obj(
+                json!({ "visual_id": s("Slicer visual id"), "values": { "type": "array", "items": {}, "description": "Values to select" } }),
+                &["visual_id", "values"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_drill",
+            title: "Drill down / up",
+            description: "Hierarchy drilling for a visual with several category fields (e.g. Year > Quarter > Month). action: enable | disable | down (needs value) | up | reset.",
+            input_schema: obj(
+                json!({ "visual_id": s("Visual id"), "action": s("enable | disable | down | up | reset"), "value": s("Member to drill into (for down)") }),
+                &["visual_id", "action"],
+            ),
+        },
+        ToolDef {
             name: "graphcraft_bookmark",
             title: "Bookmarks",
             description: "Save, apply, delete or list bookmarks. A bookmark captures the active page, page filters, visual filters and the selection.",
@@ -121,6 +139,8 @@ pub(super) fn call(ws: &mut Workspace, tool: &str, args: &J, actor: &str) -> Opt
         "graphcraft_delete_relationship" => delete_relationship(ws, args, actor),
         "graphcraft_create_date_table" => create_date_table(ws, args, actor),
         "graphcraft_bookmark" => bookmark(ws, args, actor),
+        "graphcraft_set_slicer" => set_slicer(ws, args, actor),
+        "graphcraft_drill" => drill(ws, args, actor),
         _ => return None,
     })
 }
@@ -333,6 +353,70 @@ fn create_date_table(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOu
     )
 }
 
+fn set_slicer(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let id = super::visual_id(ws, args)?;
+    let v = ws.dashboard.get(&id).ok_or("visual vanished")?;
+    if v.kind != crate::visual::VisualKind::Slicer {
+        return Err(format!("{id} is a {}, not a slicer", v.kind.label()));
+    }
+    let values: Vec<String> = args
+        .get("values")
+        .and_then(|v| v.as_array())
+        .ok_or("values must be an array")?
+        .iter()
+        .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
+        .collect();
+    let summary = if values.is_empty() { "Cleared slicer".to_string() } else { format!("Slicer {id} = {}", values.join(", ")) };
+    ws.apply(actor, "graphcraft_set_slicer", summary.clone(), None, |w| {
+        w.dashboard.get_mut(&id).ok_or("visual vanished")?.format.slicer_values = values.clone();
+        Ok(())
+    })?;
+    done(format!("{summary}. Other visuals on the page are filtered."), json!({ "visual_id": id, "values": values, "revision": ws.revision }))
+}
+
+fn drill(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let id = super::visual_id(ws, args)?;
+    let action = arg_str(args, "action")?.to_lowercase();
+    let v = ws.dashboard.get(&id).ok_or("visual vanished")?;
+    let levels: Vec<String> = v.category_fields().iter().map(|f| f.column.clone()).collect();
+    if levels.len() < 2 {
+        return Err(format!("{id} needs at least two category fields to form a hierarchy"));
+    }
+    let value = args.get("value").map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()));
+    ws.apply(actor, "graphcraft_drill", format!("Drill {action} on {id}"), None, |w| {
+        let f = &mut w.dashboard.get_mut(&id).ok_or("visual vanished")?.format;
+        match action.as_str() {
+            "enable" => f.hierarchy = true,
+            "disable" => {
+                f.hierarchy = false;
+                f.drill_path.clear();
+            }
+            "down" => {
+                f.hierarchy = true;
+                let v = value.clone().ok_or("drill down needs a value")?;
+                if f.drill_path.len() + 1 >= levels.len() {
+                    return Err("already at the lowest level".into());
+                }
+                f.drill_path.push(v);
+            }
+            "up" => {
+                if f.drill_path.pop().is_none() {
+                    return Err("already at the top level".into());
+                }
+            }
+            "reset" => f.drill_path.clear(),
+            other => return Err(format!("unknown drill action {other:?}")),
+        }
+        Ok(())
+    })?;
+    let v = ws.dashboard.get(&id).ok_or("visual vanished")?;
+    let level = v.drill_level().map(|l| levels[l].clone()).unwrap_or_else(|| levels.join(" > "));
+    done(
+        format!("{id} now shows {level}{}.", if v.format.drill_path.is_empty() { String::new() } else { format!(" within {}", v.format.drill_path.join(" > ")) }),
+        json!({ "visual_id": id, "level": level, "path": v.format.drill_path, "revision": ws.revision }),
+    )
+}
+
 fn bookmark(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
     let action = arg_str(args, "action")?.to_lowercase();
     let list = |ws: &Workspace| ws.dashboard.bookmarks.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
@@ -405,6 +489,83 @@ mod tests {
         assert!(out.text.contains("Europe"), "{}", out.text);
         let out = call(&mut ws, "graphcraft_evaluate_dax", &json!({"expression": "COUNTROWS(Product)"}), "agent").unwrap();
         assert!(out.text.contains("= 12"), "{}", out.text);
+    }
+
+    #[test]
+    fn every_visual_kind_renders() {
+        let mut ws = Workspace::demo();
+        let specs = [
+            ("combo", json!({"category":["Calendar.Month"],"values":["Sales.Total Sales","Sales.Total Margin %"]})),
+            ("treemap", json!({"category":["Product.Product"],"values":["Sales.Total Sales"]})),
+            ("waterfall", json!({"category":["Territory.Continent"],"values":["Sales.Total Margin"]})),
+            ("funnel", json!({"category":["Product.Product Subcategory"],"values":["Sales.Order Quantity"]})),
+            ("gauge", json!({"values":["Sales.Total Sales","Sales.Total Cost"]})),
+            ("matrix", json!({"category":["Territory.Continent"],"series":["Calendar.Year"],"values":["Sales.Total Margin %"]})),
+            ("multi_row_card", json!({"category":["Territory.Continent"],"values":["Sales.Total Sales","Sales.Sales YoY %"]})),
+            ("slicer", json!({"category":["Territory.Continent"]})),
+        ];
+        for (kind, fields) in specs {
+            let out = call(&mut ws, "graphcraft_create_visual", &json!({"kind": kind, "fields": fields}), "agent")
+                .unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let id = out.structured.unwrap()["visual_id"].as_str().unwrap().to_string();
+            let scene = ws.visual_scene(&id, 420.0, 300.0).unwrap();
+            assert!(scene.items.len() > 3, "{kind} rendered {} items", scene.items.len());
+            assert!(!scene.hits.is_empty(), "{kind} has no hit targets");
+        }
+        let png = call(&mut ws, "graphcraft_render", &json!({}), "agent").unwrap().png.unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn slicer_filters_other_visuals_not_itself() {
+        let mut ws = Workspace::demo();
+        let out = call(&mut ws, "graphcraft_create_visual", &json!({"kind":"slicer","fields":{"category":["Territory.Continent"]}}), "agent").unwrap();
+        let sid = out.structured.unwrap()["visual_id"].as_str().unwrap().to_string();
+        let total = |ws: &Workspace| -> f64 {
+            ws.view_map()["v4"].series[0].values.iter().filter_map(|v| v.as_f64()).sum()
+        };
+        let before = total(&ws);
+        call(&mut ws, "graphcraft_set_slicer", &json!({"visual_id": sid, "values": ["Europe"]}), "agent").unwrap();
+        let after = total(&ws);
+        assert!(after < before * 0.6, "{after} vs {before}");
+        assert_eq!(ws.view_map()[&sid].categories.len(), 4, "the slicer keeps every value");
+        call(&mut ws, "graphcraft_set_slicer", &json!({"visual_id": sid, "values": []}), "agent").unwrap();
+        assert!((total(&ws) - before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn matrix_totals_are_evaluated_not_summed() {
+        let mut ws = Workspace::demo();
+        let out = call(&mut ws, "graphcraft_create_visual", &json!({"kind":"matrix","fields":{"category":["Territory.Continent"],"series":["Calendar.Year"],"values":["Sales.Total Margin %"]}}), "agent").unwrap();
+        let id = out.structured.unwrap()["visual_id"].as_str().unwrap().to_string();
+        let dv = ws.view_map()[&id].clone();
+        let totals = dv.totals.expect("matrix has totals");
+        let corner = totals.corner.unwrap().as_f64().unwrap();
+        let overall = crate::dax_eval::evaluate(ws.ds(), "[Total Margin %]", &[]).unwrap().as_f64().unwrap();
+        assert!((corner - overall).abs() < 1e-9, "corner {corner} vs {overall}");
+        assert_eq!(totals.grand.len(), 2);
+        assert_eq!(totals.rows.len(), dv.categories.len());
+        assert!(totals.rows.iter().all(|v| v.as_f64().unwrap() < 1.0));
+    }
+
+    #[test]
+    fn drill_down_and_up() {
+        let mut ws = Workspace::demo();
+        let out = call(&mut ws, "graphcraft_create_visual", &json!({"kind":"column","fields":{"category":["Calendar.Year","Calendar.Quarter","Calendar.Month"],"values":["Sales.Total Sales"]}}), "agent").unwrap();
+        let id = out.structured.unwrap()["visual_id"].as_str().unwrap().to_string();
+        call(&mut ws, "graphcraft_drill", &json!({"visual_id": id, "action": "enable"}), "agent").unwrap();
+        assert_eq!(ws.view_map()[&id].categories.len(), 2);
+        call(&mut ws, "graphcraft_drill", &json!({"visual_id": id, "action": "down", "value": "2024"}), "agent").unwrap();
+        let dv = ws.view_map()[&id].clone();
+        assert_eq!(dv.categories.len(), 4, "four quarters of 2024");
+        let q_total: f64 = dv.series[0].values.iter().filter_map(|v| v.as_f64()).sum();
+        let y = crate::dax_eval::evaluate(ws.ds(), "CALCULATE([Total Sales], 'Calendar'[Year] = 2024)", &[]).unwrap().as_f64().unwrap();
+        assert!((q_total - y).abs() < 1e-3);
+        call(&mut ws, "graphcraft_drill", &json!({"visual_id": id, "action": "down", "value": "Q1"}), "agent").unwrap();
+        assert_eq!(ws.view_map()[&id].categories.len(), 3, "three months of Q1");
+        assert!(call(&mut ws, "graphcraft_drill", &json!({"visual_id": id, "action": "down", "value": "Jan"}), "agent").is_err());
+        call(&mut ws, "graphcraft_drill", &json!({"visual_id": id, "action": "up"}), "agent").unwrap();
+        assert_eq!(ws.view_map()[&id].categories.len(), 4);
     }
 
     #[test]
