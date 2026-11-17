@@ -18,6 +18,7 @@ public class GraphCraftWin {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   public struct RECT { public int Left, Top, Right, Bottom; }
 }
 "@
@@ -30,6 +31,13 @@ if (-not $proc) { throw "GraphCraft is not running" }
 [GraphCraftWin]::MoveWindow($proc.MainWindowHandle, 4, 4, $Width, $Height, $true) | Out-Null
 Start-Sleep -Milliseconds 900
 
+if ($Click.Count -ne 2) {
+  # Park the cursor over the canvas so no ribbon button shows a hover state.
+  [GraphCraftWin]::SetCursorPos(620, 700) | Out-Null
+  $lp = [IntPtr](((700 - 39) -shl 16) -bor 616)
+  [GraphCraftWin]::PostMessage($proc.MainWindowHandle, 0x0200, [IntPtr]::Zero, $lp) | Out-Null
+  Start-Sleep -Milliseconds 300
+}
 if ($Click.Count -eq 2) {
   [GraphCraftWin]::SetCursorPos($Click[0] + 4, $Click[1] + 4) | Out-Null
   Start-Sleep -Milliseconds 250
