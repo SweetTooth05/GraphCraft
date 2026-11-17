@@ -122,6 +122,128 @@ impl Value {
     }
 }
 
+/// Canonical bit pattern for a number so that `0.0 == -0.0` and every NaN
+/// hash and compare alike.
+#[inline]
+fn norm_bits(n: f64) -> u64 {
+    if n == 0.0 {
+        0
+    } else if n.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        n.to_bits()
+    }
+}
+
+#[inline]
+fn hash_value<H: std::hash::Hasher>(v: &Value, state: &mut H) {
+    use std::hash::Hash;
+    match v {
+        Value::Null => 0u8.hash(state),
+        Value::Text(s) => {
+            1u8.hash(state);
+            s.hash(state);
+        }
+        Value::Number(n) => {
+            2u8.hash(state);
+            norm_bits(*n).hash(state);
+        }
+        Value::Bool(b) => {
+            3u8.hash(state);
+            b.hash(state);
+        }
+        Value::Date(d) => {
+            4u8.hash(state);
+            d.hash(state);
+        }
+    }
+}
+
+#[inline]
+fn eq_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => norm_bits(*x) == norm_bits(*y),
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Date(x), Value::Date(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Borrowed, allocation free hash key for a cell. Replaces the old
+/// `Value::key()` strings in every hot loop (joins, group-by, distinct count).
+#[derive(Clone, Copy, Debug)]
+pub struct VKey<'a>(pub &'a Value);
+
+impl std::hash::Hash for VKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_value(self.0, state)
+    }
+}
+impl PartialEq for VKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        eq_value(self.0, other.0)
+    }
+}
+impl Eq for VKey<'_> {}
+
+/// Owned counterpart of [`VKey`], for sets that outlive the table borrow.
+#[derive(Clone, Debug)]
+pub struct ValueKey(pub Value);
+
+impl std::hash::Hash for ValueKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_value(&self.0, state)
+    }
+}
+impl PartialEq for ValueKey {
+    fn eq(&self, other: &Self) -> bool {
+        eq_value(&self.0, &other.0)
+    }
+}
+impl Eq for ValueKey {}
+
+impl std::borrow::Borrow<Value> for ValueKey {
+    fn borrow(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl Value {
+    /// Hash + Eq view of this value.
+    #[inline]
+    pub fn hkey(&self) -> VKey<'_> {
+        VKey(self)
+    }
+
+    /// Loose equality used by filters: numbers compare numerically, text
+    /// compares case-insensitively without allocating.
+    #[inline]
+    pub fn loose_eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Text(a), Value::Text(b)) => a.eq_ignore_ascii_case(b),
+            (Value::Null, Value::Null) => true,
+            (Value::Date(a), Value::Date(b)) => a == b,
+            _ => match (self.as_f64(), other.as_f64()) {
+                (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+                _ => self.as_text().eq_ignore_ascii_case(&other.as_text()),
+            },
+        }
+    }
+
+    /// DAX style truthiness.
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => *n != 0.0,
+            Value::Date(d) => *d != 0,
+            Value::Text(s) => !s.is_empty() && !s.eq_ignore_ascii_case("false"),
+        }
+    }
+}
+
 pub fn parse_date(s: &str) -> Option<(i64, DataType)> {
     let s = s.trim();
     if s.is_empty() {
