@@ -37940,394 +37940,409 @@
   ],
   "active_dataset": 0,
   "dashboard": {
-    "name": "Sales overview",
-    "visuals": [
+    "items": [
       {
-        "id": "v1",
-        "kind": "kpi",
-        "title": "Total sales",
-        "bindings": [
+        "name": "Sales overview",
+        "visuals": [
           {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
+            "id": "v1",
+            "kind": "kpi",
+            "title": "Total sales",
+            "bindings": [
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Cost"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title": "Total sales",
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "top",
+              "colors": [],
+              "sort": "value_desc",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 16.0,
+            "y": 16.0,
+            "w": 250.0,
+            "h": 110.0,
+            "filters": []
           },
           {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Cost"
-            }
+            "id": "v2",
+            "kind": "card",
+            "title": "Margin %",
+            "bindings": [
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Margin %"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "top",
+              "colors": [],
+              "sort": "value_desc",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 282.0,
+            "y": 16.0,
+            "w": 250.0,
+            "h": 110.0,
+            "filters": []
+          },
+          {
+            "id": "v3",
+            "kind": "line",
+            "title": "Revenue by month",
+            "bindings": [
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Calendar.Month"
+                }
+              },
+              {
+                "role": "series",
+                "bound": {
+                  "kind": "field",
+                  "field": "Calendar.Year"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "top",
+              "colors": [],
+              "sort": "category_asc",
+              "others": false,
+              "sort_by_field": "Calendar.Month Index",
+              "stacked": false,
+              "smooth": false,
+              "show_points": false,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 548.0,
+            "y": 16.0,
+            "w": 616.0,
+            "h": 258.0,
+            "filters": []
+          },
+          {
+            "id": "v4",
+            "kind": "column",
+            "title": "Revenue by continent",
+            "bindings": [
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Territory.Continent"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": true,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "none",
+              "colors": [],
+              "sort": "value_desc",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 16.0,
+            "y": 142.0,
+            "w": 516.0,
+            "h": 258.0,
+            "filters": []
+          },
+          {
+            "id": "v5",
+            "kind": "bar",
+            "title": "Top subcategories",
+            "bindings": [
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Product.Product Subcategory"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "none",
+              "colors": [],
+              "sort": "value_desc",
+              "top_n": 9,
+              "others": true,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 16.0,
+            "y": 416.0,
+            "w": 516.0,
+            "h": 328.0,
+            "filters": []
+          },
+          {
+            "id": "v6",
+            "kind": "donut",
+            "title": "Mix by category",
+            "bindings": [
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Product.Product Category"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": true,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "right",
+              "colors": [],
+              "sort": "value_desc",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 540.0,
+            "y": 290.0,
+            "w": 256.0,
+            "h": 454.0,
+            "filters": []
+          },
+          {
+            "id": "v7",
+            "kind": "table",
+            "title": "Country detail",
+            "bindings": [
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Territory.Country"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Margin %"
+                }
+              },
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Order Quantity"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "top",
+              "colors": [],
+              "sort": "value_desc",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": true,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 812.0,
+            "y": 290.0,
+            "w": 352.0,
+            "h": 454.0,
+            "filters": []
+          },
+          {
+            "id": "v8",
+            "kind": "line",
+            "title": "Agent: revenue by month",
+            "bindings": [
+              {
+                "role": "values",
+                "bound": {
+                  "kind": "measure",
+                  "measure": "Sales.Total Sales"
+                }
+              },
+              {
+                "role": "category",
+                "bound": {
+                  "kind": "field",
+                  "field": "Calendar.Month"
+                }
+              },
+              {
+                "role": "series",
+                "bound": {
+                  "kind": "field",
+                  "field": "Calendar.Year"
+                }
+              }
+            ],
+            "format": {
+              "show_title": true,
+              "title_size": 13.0,
+              "show_category_axis": true,
+              "show_value_axis": true,
+              "gridlines": true,
+              "data_labels": false,
+              "label_precision": 0,
+              "label_position": "outside_end",
+              "legend": "top",
+              "colors": [],
+              "sort": "natural",
+              "others": false,
+              "stacked": false,
+              "smooth": false,
+              "show_points": false,
+              "show_background": true,
+              "rounded": true
+            },
+            "x": 16.0,
+            "y": 760.0,
+            "w": 420.0,
+            "h": 280.0,
+            "filters": []
           }
         ],
-        "format": {
-          "show_title": true,
-          "title": "Total sales",
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "top",
-          "colors": [],
-          "sort": "value_desc",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 16.0,
-        "y": 16.0,
-        "w": 250.0,
-        "h": 110.0
-      },
-      {
-        "id": "v2",
-        "kind": "card",
-        "title": "Margin %",
-        "bindings": [
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Margin %"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "top",
-          "colors": [],
-          "sort": "value_desc",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 282.0,
-        "y": 16.0,
-        "w": 250.0,
-        "h": 110.0
-      },
-      {
-        "id": "v3",
-        "kind": "line",
-        "title": "Revenue by month",
-        "bindings": [
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Calendar.Month"
-            }
-          },
-          {
-            "role": "series",
-            "bound": {
-              "kind": "field",
-              "field": "Calendar.Year"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "top",
-          "colors": [],
-          "sort": "category_asc",
-          "others": false,
-          "sort_by_field": "Calendar.Month Index",
-          "stacked": false,
-          "smooth": false,
-          "show_points": false,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 548.0,
-        "y": 16.0,
-        "w": 616.0,
-        "h": 258.0
-      },
-      {
-        "id": "v4",
-        "kind": "column",
-        "title": "Revenue by continent",
-        "bindings": [
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Territory.Continent"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": true,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "none",
-          "colors": [],
-          "sort": "value_desc",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 16.0,
-        "y": 142.0,
-        "w": 516.0,
-        "h": 258.0
-      },
-      {
-        "id": "v5",
-        "kind": "bar",
-        "title": "Top subcategories",
-        "bindings": [
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Product.Product Subcategory"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "none",
-          "colors": [],
-          "sort": "value_desc",
-          "top_n": 9,
-          "others": true,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 16.0,
-        "y": 416.0,
-        "w": 516.0,
-        "h": 328.0
-      },
-      {
-        "id": "v6",
-        "kind": "donut",
-        "title": "Mix by category",
-        "bindings": [
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Product.Product Category"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": true,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "right",
-          "colors": [],
-          "sort": "value_desc",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 540.0,
-        "y": 290.0,
-        "w": 256.0,
-        "h": 454.0
-      },
-      {
-        "id": "v7",
-        "kind": "table",
-        "title": "Country detail",
-        "bindings": [
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Territory.Country"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Margin %"
-            }
-          },
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Order Quantity"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "top",
-          "colors": [],
-          "sort": "value_desc",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": true,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 812.0,
-        "y": 290.0,
-        "w": 352.0,
-        "h": 454.0
-      },
-      {
-        "id": "v8",
-        "kind": "line",
-        "title": "Agent: revenue by month",
-        "bindings": [
-          {
-            "role": "values",
-            "bound": {
-              "kind": "measure",
-              "measure": "Sales.Total Sales"
-            }
-          },
-          {
-            "role": "category",
-            "bound": {
-              "kind": "field",
-              "field": "Calendar.Month"
-            }
-          },
-          {
-            "role": "series",
-            "bound": {
-              "kind": "field",
-              "field": "Calendar.Year"
-            }
-          }
-        ],
-        "format": {
-          "show_title": true,
-          "title_size": 13.0,
-          "show_category_axis": true,
-          "show_value_axis": true,
-          "gridlines": true,
-          "data_labels": false,
-          "label_precision": 0,
-          "label_position": "outside_end",
-          "legend": "top",
-          "colors": [],
-          "sort": "natural",
-          "others": false,
-          "stacked": false,
-          "smooth": false,
-          "show_points": false,
-          "show_background": true,
-          "rounded": true
-        },
-        "x": 16.0,
-        "y": 760.0,
-        "w": 420.0,
-        "h": 280.0
+        "canvas_width": 1180.0,
+        "canvas_height": 1056.0,
+        "theme": "powerbi",
+        "next_id": 9,
+        "filters": [],
+        "cross_filter_enabled": true
       }
     ],
-    "canvas_width": 1180.0,
-    "canvas_height": 1056.0,
-    "theme": "powerbi",
-    "next_id": 9
+    "active": 0
   },
   "actions": [
     {
       "seq": 1,
-      "at": 1794870890040,
+      "at": 1794895855113,
       "actor": "system",
       "actor_name": "GraphCraft",
       "tool": "graphcraft_open_demo",
@@ -38338,7 +38353,7 @@
     },
     {
       "seq": 2,
-      "at": 1794870890050,
+      "at": 1794895855119,
       "actor": "agent",
       "actor_name": "Agent",
       "tool": "graphcraft_create_visual",
@@ -38348,6 +38363,6 @@
     }
   ],
   "revision": 2,
-  "created_at": 1794870890040,
-  "updated_at": 1794870890050
+  "created_at": 1794895855113,
+  "updated_at": 1794895855119
 }

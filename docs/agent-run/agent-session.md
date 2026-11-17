@@ -16,7 +16,7 @@ Recorded by `scripts/mcp-smoke.ps1` against the built binary. One server process
 ```
 Contoso Sales · revision 1
 Dataset: Contoso Sales (3603 rows, 6 measures)
-7 visuals: Total sales (v1), Margin % (v2), Revenue by month (v3), Revenue by continent (v4), Top subcategories (v5), Mix by category (v6), Country detail (v7)
+Page 1 of 1: "Sales overview" · 7 visuals: Total sales (v1), Margin % (v2), Revenue by month (v3), Revenue by continent (v4), Top subcategories (v5), Mix by category (v6), Country detail (v7)
 Theme: powerbi
 Next: graphcraft_describe_dataset, graphcraft_audit, graphcraft_render
 ```

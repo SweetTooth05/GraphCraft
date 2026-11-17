@@ -6,7 +6,7 @@
 //! undoable exactly like a human's.
 
 use crate::audit::{Finding, audit};
-use crate::dashboard::{Dashboard, Selection};
+use crate::dashboard::{Dashboard, Pages, Selection};
 use crate::dataset::{Dataset, FieldRef, demo_dataset};
 use crate::layout::{build_dashboard, build_visual};
 use crate::query::{DataView, MeasureRef};
@@ -39,7 +39,7 @@ pub struct Workspace {
     pub name: String,
     pub datasets: Vec<Dataset>,
     pub active_dataset: usize,
-    pub dashboard: Dashboard,
+    pub dashboard: Pages,
     #[serde(default)]
     pub actions: Vec<ActionRecord>,
     #[serde(default)]
@@ -49,9 +49,9 @@ pub struct Workspace {
     #[serde(default)]
     pub updated_at: i64,
     #[serde(skip)]
-    undo_stack: Vec<(Dashboard, u64)>,
+    undo_stack: Vec<(Pages, u64)>,
     #[serde(skip)]
-    redo_stack: Vec<(Dashboard, u64)>,
+    redo_stack: Vec<(Pages, u64)>,
     #[serde(skip)]
     next_seq: u64,
     #[serde(skip)]
@@ -66,7 +66,7 @@ impl Workspace {
             name: "Contoso Sales".into(),
             datasets: vec![ds],
             active_dataset: 0,
-            dashboard,
+            dashboard: Pages::new(dashboard),
             actions: vec![ActionRecord {
                 seq: 1,
                 at: now_millis(),
@@ -182,11 +182,25 @@ impl Workspace {
 
     pub fn views(&self) -> Vec<(String, DataView)> {
         let ds = self.ds();
-        let sel = self.dashboard.selection.as_ref();
+        let sel = if self.dashboard.cross_filter_enabled {
+            self.dashboard.selection.as_ref()
+        } else {
+            None
+        };
+        let page_filters = self.dashboard.filters.clone();
         self.dashboard
             .visuals
             .iter()
-            .filter_map(|v| v.data_view(ds, sel).ok().map(|dv| (v.id.clone(), dv)))
+            .filter_map(|v| {
+                let mut visual = v.clone();
+                // Page filters apply on top of the visual's own filters.
+                if !page_filters.is_empty() {
+                    let mut filters = page_filters.clone();
+                    filters.extend(visual.filters.iter().cloned());
+                    visual.filters = filters;
+                }
+                visual.data_view(ds, sel).ok().map(|dv| (v.id.clone(), dv))
+            })
             .collect()
     }
 
@@ -279,6 +293,7 @@ pub fn demo_dashboard() -> Dashboard {
             w,
             h,
             note: None,
+            filters: vec![],
         });
     };
 
@@ -497,6 +512,114 @@ mod tests {
         assert_eq!(ws2.dashboard.visuals.len(), ws.dashboard.visuals.len());
         assert_eq!(ws2.datasets.len(), 1);
         assert!(ws2.revision >= 1);
+    }
+
+    #[test]
+    fn pages_are_independent_and_undoable() {
+        let mut ws = Workspace::demo();
+        assert_eq!(ws.dashboard.items.len(), 1);
+        ws.apply("human", "graphcraft_add_page", "add page", None, |w| {
+            let idx = w.dashboard.add("Details");
+            w.dashboard.set_active(idx)
+        })
+        .unwrap();
+        assert_eq!(ws.dashboard.items.len(), 2);
+        assert_eq!(ws.dashboard.name, "Details");
+        assert!(ws.dashboard.visuals.is_empty());
+
+        ws.apply("human", "graphcraft_add_visual", "add text", None, |w| {
+            let id = w.dashboard.new_id();
+            w.dashboard.visuals.push(Visual {
+                id,
+                kind: VisualKind::Text,
+                title: "Hello".into(),
+                bindings: vec![],
+                format: Format::default(),
+                x: 10.0,
+                y: 10.0,
+                w: 300.0,
+                h: 100.0,
+                note: None,
+                filters: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), 1);
+
+        ws.dashboard.set_active(0).unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), 7);
+        ws.dashboard.set_active(1).unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), 1);
+
+        ws.undo().unwrap();
+        assert_eq!(ws.dashboard.visuals.len(), 0);
+        ws.undo().unwrap();
+        assert_eq!(ws.dashboard.items.len(), 1);
+    }
+
+    #[test]
+    fn page_filters_change_every_visual() {
+        let mut ws = Workspace::demo();
+        let total = |ws: &Workspace| -> f64 {
+            ws.view_map()
+                .get("v4")
+                .and_then(|dv| dv.series.first())
+                .map(|s| s.values.iter().filter_map(|v| v.as_f64()).sum())
+                .unwrap_or(0.0)
+        };
+        let before = total(&ws);
+        ws.apply("human", "graphcraft_set_page_filter", "filter", None, |w| {
+            w.dashboard.filters.push(crate::query::Filter::In {
+                field: FieldRef::new("Territory", "Continent"),
+                values: vec![crate::value::Value::Text("Europe".into())],
+            });
+            Ok(())
+        })
+        .unwrap();
+        let after = total(&ws);
+        assert!(after < before, "{after} should be smaller than {before}");
+        ws.apply("human", "graphcraft_clear_filters", "clear", None, |w| {
+            w.dashboard.filters.clear();
+            Ok(())
+        })
+        .unwrap();
+        let restored = total(&ws);
+        assert!((restored - before).abs() < 1.0);
+    }
+
+    #[test]
+    fn text_visual_renders_wrapped_lines() {
+        let mut ws = Workspace::demo();
+        ws.apply("human", "graphcraft_add_visual", "text", None, |w| {
+            let id = w.dashboard.new_id();
+            w.dashboard.visuals.push(Visual {
+                id,
+                kind: VisualKind::Text,
+                title: "Quarterly review of sales performance across every region".into(),
+                bindings: vec![],
+                format: Format {
+                    show_title: false,
+                    title_size: 18.0,
+                    ..Default::default()
+                },
+                x: 20.0,
+                y: 20.0,
+                w: 240.0,
+                h: 160.0,
+                note: None,
+                filters: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+        let scene = ws.scene(1180.0, 760.0);
+        let texts = scene
+            .items
+            .iter()
+            .filter(|i| matches!(i, crate::scene::Item::Text { .. }))
+            .count();
+        assert!(texts > 3, "expected wrapped text lines, got {texts}");
     }
 
     #[test]

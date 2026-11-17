@@ -1,130 +1,149 @@
-//! Shared chrome: colours, buttons, chips and the small text field.
+//! Power BI flavoured light chrome: pane headers, tabs, fields and chips.
 
+use crate::icons::{self, Icon};
 use gpui::{CursorStyle, Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
 
-pub const APP_BG: u32 = 0x0E1412;
-pub const PANEL: u32 = 0x141B18;
-pub const PANEL_2: u32 = 0x1A231F;
-pub const PANEL_3: u32 = 0x212C27;
-pub const BORDER: u32 = 0x2A3630;
-pub const TEXT: u32 = 0xE9F0EB;
-pub const MUTED: u32 = 0x8A9C92;
-pub const FAINT: u32 = 0x5F6F66;
-pub const ACCENT: u32 = 0xE3B663;
-pub const MINT: u32 = 0x76E3B4;
-pub const CANVAS: u32 = 0xE7E8E1;
+pub const RIBBON: u32 = 0xF3F2F1;
+pub const RIBBON_ALT: u32 = 0xFAF9F8;
+pub const PANE: u32 = 0xF3F2F1;
+pub const CARD: u32 = 0xFFFFFF;
+pub const CANVAS: u32 = 0xE8E6E3;
+pub const BORDER: u32 = 0xE1DFDD;
+pub const BORDER_STRONG: u32 = 0xC8C6C4;
+pub const TEXT: u32 = 0x252423;
+pub const MUTED: u32 = 0x605E5C;
+pub const FAINT: u32 = 0x8A8886;
+pub const HOVER: u32 = 0xEDEBE9;
+pub const ACTIVE: u32 = 0xE1DFDD;
+pub const ACCENT: u32 = 0xF2C811;
+pub const BLUE: u32 = 0x118DFF;
+pub const RED: u32 = 0xD64550;
 
-pub fn btn(label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
-    let label = label.into();
+pub fn group_rule() -> Div {
+    div().w(px(1.)).h(px(66.)).bg(rgb(BORDER)).mx(px(4.))
+}
+
+pub fn tab(id: impl Into<SharedString>, label: &'static str, active: bool) -> Stateful<Div> {
+    let id = id.into();
+    let mut d = div()
+        .id(id)
+        .h(px(30.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .cursor(CursorStyle::PointingHand)
+        .text_size(px(12.))
+        .text_color(rgb(if active { TEXT } else { MUTED }))
+        .hover(|x| x.bg(rgb(HOVER)));
+    if active {
+        d = d
+            .bg(rgb(RIBBON_ALT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .border_b_2()
+            .border_color(rgb(ACCENT));
+    }
+    d.child(label)
+}
+
+pub fn pane_header(title: &'static str, icon: Icon) -> Div {
     div()
-        .id(SharedString::from(format!("btn-{label}")))
-        .h(px(28.))
-        .px_3()
+        .h(px(34.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icons::icon(icon, 14.0, icons::CHARCOAL))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(title),
+                ),
+        )
+}
+
+pub fn pane_btn(id: impl Into<SharedString>, icon: Icon, active: bool) -> Stateful<Div> {
+    let mut d = div()
+        .id(id.into())
+        .size(px(24.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
+        .rounded(px(3.))
         .cursor(CursorStyle::PointingHand)
-        .bg(rgb(if primary { ACCENT } else { PANEL_3 }))
-        .text_color(rgb(if primary { 0x1B1710 } else { TEXT }))
-        .hover(|d| d.bg(rgb(if primary { 0xF0C778 } else { 0x2B3833 })))
-        .active(|d| d.opacity(0.85))
-        .child(label)
+        .hover(|x| x.bg(rgb(HOVER)));
+    if active {
+        d = d.bg(rgb(ACTIVE));
+    }
+    d.child(icons::icon(icon, 14.0, icons::MUTED))
 }
 
-pub fn small_btn(label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(SharedString::from(format!("sbtn-{label}")))
-        .h(px(24.))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded(px(5.))
-        .text_size(px(11.))
-        .cursor(CursorStyle::PointingHand)
-        .bg(rgb(PANEL_3))
-        .text_color(rgb(MUTED))
-        .hover(|d| d.bg(rgb(0x2B3833)).text_color(rgb(TEXT)))
-        .child(label)
-}
-
-pub fn ghost_btn(label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(SharedString::from(format!("gbtn-{label}")))
-        .h(px(24.))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded(px(5.))
-        .text_size(px(11.))
-        .cursor(CursorStyle::PointingHand)
-        .text_color(rgb(FAINT))
-        .hover(|d| d.bg(rgb(PANEL_3)).text_color(rgb(TEXT)))
-        .child(label)
-}
-
-pub fn chip(text: impl Into<SharedString>, accent: bool) -> Div {
+pub fn pill(text: impl Into<SharedString>, tint: u32, bg: u32) -> Div {
     div()
         .h(px(22.))
-        .px_2()
+        .px(px(7.))
         .flex()
         .items_center()
         .gap_1()
         .rounded(px(11.))
-        .bg(rgb(if accent { 0x24322C } else { PANEL_3 }))
-        .border_1()
-        .border_color(rgb(if accent { 0x35574A } else { BORDER }))
+        .bg(rgb(bg))
         .text_size(px(10.5))
-        .text_color(rgb(if accent { MINT } else { MUTED }))
+        .text_color(rgb(tint))
         .child(text.into())
 }
 
-pub fn rule() -> Div {
-    div().h(px(1.)).w_full().bg(rgb(BORDER))
-}
-
-pub fn label(text: impl Into<SharedString>, color: u32, size: f32) -> Div {
-    div()
-        .text_size(px(size))
-        .text_color(rgb(color))
-        .child(text.into())
-}
-
-/// Minimal single line editor painted by the caller. Focus + key handling live
-/// in the owner so the same field can be reused for search and the command bar.
-pub fn text_field(text: &str, placeholder: &str, focused: bool, width: Option<f32>) -> Div {
-    let mut d = div()
-        .h(px(30.))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .bg(rgb(0x0B100E))
-        .border_1()
-        .border_color(rgb(if focused { 0x4C6B5C } else { BORDER }))
-        .text_size(px(12.))
-        .cursor(CursorStyle::IBeam);
-    if let Some(w) = width {
-        d = d.w(px(w));
-    } else {
-        d = d.w_full();
-    }
+pub fn text_field(text: &str, placeholder: &str, focused: bool, height: f32) -> Div {
     let shown = if text.is_empty() {
         div().text_color(rgb(FAINT)).child(placeholder.to_string())
     } else {
         div().text_color(rgb(TEXT)).child(text.to_string())
     };
-    d.child(shown).child(if focused {
-        div().w(px(1.5)).h(px(14.)).ml(px(1.)).bg(rgb(MINT))
-    } else {
-        div().w(px(0.))
-    })
+    div()
+        .h(px(height))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(rgb(if focused { BLUE } else { BORDER_STRONG }))
+        .bg(rgb(CARD))
+        .text_size(px(12.))
+        .cursor(CursorStyle::IBeam)
+        .child(shown)
+        .child(if focused {
+            div()
+                .w(px(1.0))
+                .h(px(height * 0.5))
+                .ml(px(1.))
+                .bg(rgb(TEXT))
+        } else {
+            div().w(px(0.))
+        })
 }
 
-pub fn icon_dot(color: u32) -> Div {
-    div().size(px(6.)).rounded(px(3.)).bg(rgb(color))
+pub fn divider() -> Div {
+    div().h(px(1.)).w_full().bg(rgb(BORDER))
+}
+
+pub fn chevron(expanded: bool) -> Div {
+    div()
+        .size(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icons::icon(
+            if expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            },
+            10.0,
+            icons::MUTED,
+        ))
 }

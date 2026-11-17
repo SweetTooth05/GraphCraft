@@ -1,8 +1,10 @@
 //! A dashboard: visuals on a canvas, plus the current cross-filter selection.
 
 use crate::dataset::{Dataset, FieldRef};
+use crate::query::Filter;
 use crate::visual::{Role, Visual, VisualKind};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::ops::{Deref, DerefMut};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Selection {
@@ -29,6 +31,16 @@ pub struct Dashboard {
     pub selection: Option<Selection>,
     #[serde(default)]
     pub next_id: u32,
+    /// Page level filters, applied to every visual on the page.
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    /// Power BI's "Edit interactions": when off, selections do not highlight.
+    #[serde(default = "yes")]
+    pub cross_filter_enabled: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Dashboard {
@@ -41,6 +53,8 @@ impl Default for Dashboard {
             theme: "powerbi".into(),
             selection: None,
             next_id: 1,
+            filters: vec![],
+            cross_filter_enabled: true,
         }
     }
 }
@@ -153,5 +167,111 @@ impl Dashboard {
             column: field.column,
             values: vec![category.to_string()],
         })
+    }
+}
+
+/// Report pages. Deref keeps `workspace.dashboard` pointing at the active page,
+/// so page support does not complicate every call site.
+#[derive(Clone, Debug, Serialize)]
+pub struct Pages {
+    pub items: Vec<Dashboard>,
+    pub active: usize,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            items: vec![Dashboard::default()],
+            active: 0,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Pages {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Pages {
+                items: Vec<Dashboard>,
+                active: usize,
+            },
+            One(Dashboard),
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        let mut pages = match repr {
+            Repr::Pages { items, active } => Pages { items, active },
+            Repr::One(dashboard) => Pages {
+                items: vec![dashboard],
+                active: 0,
+            },
+        };
+        if pages.items.is_empty() {
+            pages.items.push(Dashboard::default());
+        }
+        pages.active = pages.active.min(pages.items.len() - 1);
+        Ok(pages)
+    }
+}
+
+impl Deref for Pages {
+    type Target = Dashboard;
+    fn deref(&self) -> &Dashboard {
+        &self.items[self.active.min(self.items.len() - 1)]
+    }
+}
+
+impl DerefMut for Pages {
+    fn deref_mut(&mut self) -> &mut Dashboard {
+        let idx = self.active.min(self.items.len() - 1);
+        &mut self.items[idx]
+    }
+}
+
+impl Pages {
+    pub fn new(dashboard: Dashboard) -> Self {
+        Self {
+            items: vec![dashboard],
+            active: 0,
+        }
+    }
+
+    pub fn add(&mut self, name: &str) -> usize {
+        let mut page = Dashboard::default();
+        page.name = name.to_string();
+        page.theme = self.items[self.active.min(self.items.len() - 1)]
+            .theme
+            .clone();
+        self.items.push(page);
+        self.items.len() - 1
+    }
+
+    pub fn remove(&mut self, index: usize) -> Result<(), String> {
+        if self.items.len() <= 1 {
+            return Err("a report needs at least one page".into());
+        }
+        if index >= self.items.len() {
+            return Err(format!("no page at index {index}"));
+        }
+        self.items.remove(index);
+        if self.active >= self.items.len() {
+            self.active = self.items.len() - 1;
+        }
+        Ok(())
+    }
+
+    pub fn set_active(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.items.len() {
+            return Err(format!("no page at index {index}"));
+        }
+        self.active = index;
+        Ok(())
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.items.iter().map(|p| p.name.clone()).collect()
     }
 }

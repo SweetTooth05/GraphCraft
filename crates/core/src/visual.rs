@@ -25,6 +25,7 @@ pub enum VisualKind {
     Table,
     Kpi,
     Card,
+    Text,
 }
 
 impl VisualKind {
@@ -40,6 +41,7 @@ impl VisualKind {
             VisualKind::Table => "Table",
             VisualKind::Kpi => "KPI",
             VisualKind::Card => "Card",
+            VisualKind::Text => "Text box",
         }
     }
 
@@ -55,6 +57,7 @@ impl VisualKind {
             VisualKind::Table => "table",
             VisualKind::Kpi => "kpi",
             VisualKind::Card => "card",
+            VisualKind::Text => "text",
         }
     }
 
@@ -73,6 +76,7 @@ impl VisualKind {
             "table" | "tableex" => VisualKind::Table,
             "kpi" => VisualKind::Kpi,
             "card" | "single_value" | "number" => VisualKind::Card,
+            "text" | "textbox" | "text_box" | "title" => VisualKind::Text,
             _ => return None,
         })
     }
@@ -519,6 +523,9 @@ pub struct Visual {
     pub h: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Visual level filters (Power BI's "Filters on this visual").
+    #[serde(default)]
+    pub filters: Vec<Filter>,
 }
 
 impl Visual {
@@ -594,7 +601,7 @@ impl Visual {
         Query {
             group_by,
             values,
-            filters: vec![],
+            filters: self.filters.clone(),
             order_by,
             top_n: self.format.top_n,
             others: self.format.others,
@@ -955,6 +962,7 @@ mod tests {
             w: 400.0,
             h: 280.0,
             note: None,
+            filters: vec![],
         }
     }
 

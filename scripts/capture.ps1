@@ -16,6 +16,8 @@ public class GraphCraftWin {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int h2, bool repaint);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
   public struct RECT { public int Left, Top, Right, Bottom; }
 }
 "@
@@ -23,16 +25,24 @@ public class GraphCraftWin {
 $proc = Get-Process graphcraft -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $proc) { throw "GraphCraft is not running" }
 
+[GraphCraftWin]::ShowWindow($proc.MainWindowHandle, 9) | Out-Null
+[GraphCraftWin]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
 [GraphCraftWin]::MoveWindow($proc.MainWindowHandle, 4, 4, $Width, $Height, $true) | Out-Null
 Start-Sleep -Milliseconds 900
 
 if ($Click.Count -eq 2) {
   [GraphCraftWin]::SetCursorPos($Click[0] + 4, $Click[1] + 4) | Out-Null
   Start-Sleep -Milliseconds 250
-  [GraphCraftWin]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
-  Start-Sleep -Milliseconds 120
-  [GraphCraftWin]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
-  Start-Sleep -Milliseconds 800
+  # The first click activates the window; the second is delivered to the app.
+  foreach ($i in 1..2) {
+    [GraphCraftWin]::SetCursorPos($Click[0] + 4, $Click[1] + 4) | Out-Null
+    Start-Sleep -Milliseconds 150
+    [GraphCraftWin]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 90
+    [GraphCraftWin]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+  }
+  Start-Sleep -Milliseconds 600
 }
 
 $r = New-Object GraphCraftWin+RECT

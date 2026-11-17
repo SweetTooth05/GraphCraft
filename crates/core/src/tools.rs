@@ -7,7 +7,7 @@
 
 use crate::agent;
 use crate::audit::audit_to_text;
-use crate::dataset::Dataset;
+use crate::dataset::{Dataset, FieldRef};
 use crate::query::{Filter, InlineMeasure, MeasureRef, Query, dataview_to_text, execute};
 use crate::raster;
 use crate::suggest::{self, Intent};
@@ -119,6 +119,19 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "x": { "type": "number" }, "y": { "type": "number" },
                     "w": { "type": "number" }, "h": { "type": "number" },
                     "note": s("Optional note stored with the visual")
+                }),
+                &["kind"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_add_visual",
+            title: "Add a visual",
+            description: "Add an empty visual (column, table, text box, …) with no fields yet. Useful for text boxes and for building a layout before binding data.",
+            input_schema: obj(
+                json!({
+                    "kind": s("column|bar|line|area|scatter|pie|donut|table|kpi|card|text"),
+                    "title": s("Title or text box content"),
+                    "w": { "type": "number" }, "h": { "type": "number" }
                 }),
                 &["kind"],
             ),
@@ -249,6 +262,87 @@ pub fn tool_defs() -> Vec<ToolDef> {
             input_schema: obj(json!({}), &[]),
         },
         ToolDef {
+            name: "graphcraft_set_visual_filter",
+            title: "Filter a visual",
+            description: "Replace the filter on one field of a visual with an IN list (Power BI's Filters on this visual).",
+            input_schema: obj(
+                json!({ "visual_id": s("Visual id"), "field": s("Table.Column"), "values": field_list() }),
+                &["visual_id", "field", "values"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_set_page_filter",
+            title: "Filter the page",
+            description: "Replace the page filter on one field; every visual on the page is queried with it.",
+            input_schema: obj(
+                json!({ "field": s("Table.Column"), "values": field_list() }),
+                &["field", "values"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_clear_filters",
+            title: "Clear filters",
+            description: "Clear page filters, a visual's filters, or both.",
+            input_schema: obj(
+                json!({ "scope": s("page|visual|all (default all)"), "visual_id": s("Required for scope=visual") }),
+                &[],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_set_cross_filter",
+            title: "Edit interactions",
+            description: "Turn cross-filter highlighting on or off for the report.",
+            input_schema: obj(json!({ "enabled": { "type": "boolean" } }), &["enabled"]),
+        },
+        ToolDef {
+            name: "graphcraft_add_page",
+            title: "Add page",
+            description: "Add a report page and make it active.",
+            input_schema: obj(json!({ "name": s("Page name") }), &["name"]),
+        },
+        ToolDef {
+            name: "graphcraft_set_page",
+            title: "Activate page",
+            description: "Switch the active page by index.",
+            input_schema: obj(
+                json!({ "index": { "type": "integer", "minimum": 0 } }),
+                &["index"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_rename_page",
+            title: "Rename page",
+            description: "Rename a report page.",
+            input_schema: obj(
+                json!({ "index": { "type": "integer", "minimum": 0 }, "name": s("New name") }),
+                &["index", "name"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_delete_page",
+            title: "Delete page",
+            description: "Delete a report page (the last page cannot be removed).",
+            input_schema: obj(
+                json!({ "index": { "type": "integer", "minimum": 0 } }),
+                &["index"],
+            ),
+        },
+        ToolDef {
+            name: "graphcraft_create_measure",
+            title: "New measure",
+            description: "Create a named measure from a column and an aggregation, then expose it in the field list.",
+            input_schema: obj(
+                json!({
+                    "name": s("Measure name, e.g. Total Margin"),
+                    "table": s("Home table"),
+                    "column": s("Table.Column of the numeric column"),
+                    "agg": s("sum|avg|min|max|count|count_distinct|median"),
+                    "format": s("Optional format string")
+                }),
+                &["name", "table", "column"],
+            ),
+        },
+        ToolDef {
             name: "graphcraft_history",
             title: "Action history",
             description: "Recent changes with actor, tool, summary and rationale. Provenance for every agent edit.",
@@ -371,6 +465,7 @@ pub fn call(ws: &mut Workspace, tool: &str, args: &J, actor: &str) -> Result<Too
         "graphcraft_list_visuals" => Ok(list_visuals(ws)),
         "graphcraft_get_visual" => get_visual(ws, args),
         "graphcraft_create_visual" => create_visual(ws, args, actor),
+        "graphcraft_add_visual" => add_blank_visual(ws, args, actor),
         "graphcraft_set_encoding" => set_encoding(ws, args, actor),
         "graphcraft_set_format" => set_format(ws, args, actor),
         "graphcraft_set_visual_kind" => set_kind(ws, args, actor),
@@ -384,6 +479,15 @@ pub fn call(ws: &mut Workspace, tool: &str, args: &J, actor: &str) -> Result<Too
         "graphcraft_export" => export_tool(ws, args),
         "graphcraft_set_theme" => set_theme(ws, args, actor),
         "graphcraft_select" => select_tool(ws, args, actor),
+        "graphcraft_set_visual_filter" => set_visual_filter(ws, args, actor),
+        "graphcraft_set_page_filter" => set_page_filter(ws, args, actor),
+        "graphcraft_clear_filters" => clear_filters(ws, args, actor),
+        "graphcraft_set_cross_filter" => set_cross_filter(ws, args, actor),
+        "graphcraft_add_page" => add_page(ws, args, actor),
+        "graphcraft_set_page" => set_page(ws, args, actor),
+        "graphcraft_rename_page" => rename_page(ws, args, actor),
+        "graphcraft_delete_page" => delete_page(ws, args, actor),
+        "graphcraft_create_measure" => create_measure(ws, args, actor),
         "graphcraft_clear_selection" => {
             ws.set_selection(None);
             Ok(ToolOutcome {
@@ -511,16 +615,28 @@ fn get_workspace(ws: &Workspace) -> ToolOutcome {
             "relationships": ds.relationships.len(),
         },
         "selection": ws.dashboard.selection,
+        "page_filters": ws.dashboard.filters,
+        "cross_filter_enabled": ws.dashboard.cross_filter_enabled,
+        "pages": ws.dashboard.items.iter().enumerate().map(|(i, p)| json!({
+            "index": i,
+            "name": p.name,
+            "active": i == ws.dashboard.active,
+            "visuals": p.visuals.len(),
+        })).collect::<Vec<_>>(),
+        "active_page": ws.dashboard.active,
         "visuals": visuals,
         "palettes": crate::theme::palette_names(),
     });
     let text = format!(
-        "{} · revision {}\nDataset: {} ({} rows, {} measures)\n{} visuals: {}\nTheme: {}\nNext: graphcraft_describe_dataset, graphcraft_audit, graphcraft_render",
+        "{} · revision {}\nDataset: {} ({} rows, {} measures)\nPage {} of {}: \"{}\" · {} visuals: {}\nTheme: {}\nNext: graphcraft_describe_dataset, graphcraft_audit, graphcraft_render",
         ws.name,
         ws.revision,
         ds.name,
         ds.row_count(),
         ds.measures.len(),
+        ws.dashboard.active + 1,
+        ws.dashboard.items.len(),
+        ws.dashboard.name,
         ws.dashboard.visuals.len(),
         ws.dashboard
             .visuals
@@ -884,6 +1000,7 @@ fn create_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcom
         w: 400.0,
         h: 300.0,
         note: None,
+        filters: vec![],
     };
     probe
         .data_view(&ds, None)
@@ -935,6 +1052,7 @@ fn create_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcom
         w,
         h,
         note,
+        filters: vec![],
     };
     let mut new_id = String::new();
     ws.apply(
@@ -979,6 +1097,74 @@ fn create_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcom
             "visual": ws.dashboard.get(&new_id),
             "dataView": dv,
             "revision": ws.revision,
+        })),
+        ..Default::default()
+    })
+}
+
+fn add_blank_visual(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let kind = VisualKind::parse(&arg_str(args, "kind")?)
+        .ok_or_else(|| format!("unknown visual kind {:?}", args.get("kind")))?;
+    let title = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| match kind {
+            VisualKind::Text => "Add your text here".into(),
+            _ => "New visual".into(),
+        });
+    let w = arg_f32(args, "w").unwrap_or(if kind == VisualKind::Text {
+        320.0
+    } else {
+        420.0
+    });
+    let h = arg_f32(args, "h").unwrap_or(if kind == VisualKind::Text {
+        120.0
+    } else {
+        280.0
+    });
+    let mut new_id = String::new();
+    let summary = format!("Added {}", kind.label());
+    ws.apply(
+        actor,
+        "graphcraft_add_visual",
+        summary.clone(),
+        None,
+        |w2| {
+            let (x, y) = w2.dashboard.free_rect(w, h);
+            if y + h + 16.0 > w2.dashboard.canvas_height {
+                w2.dashboard.canvas_height = y + h + 16.0;
+            }
+            let id = w2.dashboard.new_id();
+            let mut format = crate::visual::Format::default();
+            if kind == VisualKind::Text {
+                format.show_title = false;
+                format.show_background = false;
+                format.title_size = 24.0;
+            }
+            w2.dashboard.visuals.push(Visual {
+                id: id.clone(),
+                kind,
+                title: title.clone(),
+                bindings: vec![],
+                format,
+                x,
+                y,
+                w,
+                h,
+                note: None,
+                filters: vec![],
+            });
+            new_id = id;
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!("{summary} ({new_id}). Add fields to it from the field list."),
+        structured: Some(json!({
+            "visual_id": new_id,
+            "visual": ws.dashboard.get(&new_id),
+            "revision": ws.revision
         })),
         ..Default::default()
     })
@@ -1473,6 +1659,394 @@ fn select_tool(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome,
     })
 }
 
+fn filter_values(args: &J) -> Vec<Value> {
+    args.get("values")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    if let Some(s) = x.as_str() {
+                        Value::Text(s.to_string())
+                    } else if let Some(n) = x.as_f64() {
+                        Value::Number(n)
+                    } else if let Some(b) = x.as_bool() {
+                        Value::Bool(b)
+                    } else {
+                        Value::Null
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn upsert_in_filter(list: &mut Vec<Filter>, field: FieldRef, values: Vec<Value>) {
+    list.retain(|f| !matches!(f, Filter::In { field: ef, .. } if *ef == field));
+    if !values.is_empty() {
+        list.push(Filter::In { field, values });
+    }
+}
+
+fn set_visual_filter(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let id = visual_id(ws, args)?;
+    let field = resolve_field(&arg_str(args, "field")?, ws.ds())?;
+    let values = filter_values(args);
+    let summary = if values.is_empty() {
+        format!("Cleared the {} filter on {id}", field.column)
+    } else {
+        format!(
+            "Filtered {id} to {} values of {}",
+            values.len(),
+            field.column
+        )
+    };
+    let f2 = field.clone();
+    let v2 = values.clone();
+    ws.apply(
+        actor,
+        "graphcraft_set_visual_filter",
+        summary.clone(),
+        None,
+        |w| {
+            let v = w.dashboard.get_mut(&id).ok_or("visual disappeared")?;
+            upsert_in_filter(&mut v.filters, f2.clone(), v2.clone());
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: summary,
+        structured: Some(json!({
+            "visual_id": id,
+            "field": field,
+            "values": values,
+            "revision": ws.revision
+        })),
+        ..Default::default()
+    })
+}
+
+fn set_page_filter(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let field = resolve_field(&arg_str(args, "field")?, ws.ds())?;
+    let values = filter_values(args);
+    let summary = if values.is_empty() {
+        format!("Cleared the page filter on {}", field.column)
+    } else {
+        format!(
+            "Page filtered to {} values of {}",
+            values.len(),
+            field.column
+        )
+    };
+    let f2 = field.clone();
+    let v2 = values.clone();
+    ws.apply(
+        actor,
+        "graphcraft_set_page_filter",
+        summary.clone(),
+        None,
+        |w| {
+            upsert_in_filter(&mut w.dashboard.filters, f2.clone(), v2.clone());
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: summary,
+        structured: Some(json!({
+            "field": field,
+            "values": values,
+            "revision": ws.revision
+        })),
+        ..Default::default()
+    })
+}
+
+fn clear_filters(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let scope = args
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all")
+        .to_lowercase();
+    let id = args
+        .get("visual_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if scope != "all" && scope != "page" && scope != "visual" {
+        return Err("scope must be page, visual or all".into());
+    }
+    if scope == "visual" && id.is_none() {
+        return Err("scope=visual needs visual_id".into());
+    }
+    let id2 = id.clone();
+    ws.apply(
+        actor,
+        "graphcraft_clear_filters",
+        format!("Cleared {scope} filters"),
+        None,
+        |w| {
+            if scope == "all" || scope == "page" {
+                w.dashboard.filters.clear();
+            }
+            if scope == "all" || scope == "visual" {
+                if let Some(id) = &id2 {
+                    if let Some(v) = w.dashboard.get_mut(id) {
+                        v.filters.clear();
+                    }
+                } else {
+                    for v in w.dashboard.visuals.iter_mut() {
+                        v.filters.clear();
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!("Cleared {scope} filters."),
+        structured: Some(json!({ "scope": scope, "revision": ws.revision })),
+        ..Default::default()
+    })
+}
+
+fn set_cross_filter(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let enabled = args
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or("enabled must be a boolean")?;
+    ws.apply(
+        actor,
+        "graphcraft_set_cross_filter",
+        format!(
+            "Cross-filter highlighting {}",
+            if enabled { "on" } else { "off" }
+        ),
+        None,
+        |w| {
+            w.dashboard.cross_filter_enabled = enabled;
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!(
+            "Cross-filter highlighting is now {}.",
+            if enabled { "on" } else { "off" }
+        ),
+        structured: Some(json!({ "enabled": enabled, "revision": ws.revision })),
+        ..Default::default()
+    })
+}
+
+fn add_page(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let name = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("Page {}", ws.dashboard.items.len() + 1));
+    let mut index = 0usize;
+    let summary = format!("Added page \"{name}\"");
+    ws.apply(actor, "graphcraft_add_page", summary.clone(), None, |w| {
+        index = w.dashboard.add(&name);
+        w.dashboard.set_active(index)?;
+        w.dashboard.selection = None;
+        Ok(())
+    })?;
+    Ok(ToolOutcome {
+        text: format!("{summary}. It is now the active page."),
+        structured: Some(json!({
+            "index": index,
+            "pages": ws.dashboard.names(),
+            "revision": ws.revision
+        })),
+        ..Default::default()
+    })
+}
+
+fn set_page(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let index = args
+        .get("index")
+        .and_then(|v| v.as_u64())
+        .ok_or("index is required")? as usize;
+    let name = ws
+        .dashboard
+        .items
+        .get(index)
+        .map(|p| p.name.clone())
+        .ok_or_else(|| format!("no page at index {index}"))?;
+    ws.apply(
+        actor,
+        "graphcraft_set_page",
+        format!("Switched to page \"{name}\""),
+        None,
+        |w| {
+            w.dashboard.set_active(index)?;
+            w.dashboard.selection = None;
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!("Active page: {name} ({index})."),
+        structured: Some(json!({ "index": index, "name": name, "revision": ws.revision })),
+        ..Default::default()
+    })
+}
+
+fn rename_page(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let index = args
+        .get("index")
+        .and_then(|v| v.as_u64())
+        .ok_or("index is required")? as usize;
+    let name = arg_str(args, "name")?;
+    if ws.dashboard.items.get(index).is_none() {
+        return Err(format!("no page at index {index}"));
+    }
+    ws.apply(
+        actor,
+        "graphcraft_rename_page",
+        format!("Renamed page {index} to \"{name}\""),
+        None,
+        |w| {
+            if let Some(p) = w.dashboard.items.get_mut(index) {
+                p.name = name.clone();
+            }
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!("Page {index} is now \"{name}\"."),
+        structured: Some(json!({ "index": index, "name": name, "revision": ws.revision })),
+        ..Default::default()
+    })
+}
+
+fn delete_page(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    let index = args
+        .get("index")
+        .and_then(|v| v.as_u64())
+        .ok_or("index is required")? as usize;
+    let name = ws
+        .dashboard
+        .items
+        .get(index)
+        .map(|p| p.name.clone())
+        .ok_or_else(|| format!("no page at index {index}"))?;
+    ws.apply(
+        actor,
+        "graphcraft_delete_page",
+        format!("Deleted page \"{name}\""),
+        None,
+        |w| w.dashboard.remove(index),
+    )?;
+    Ok(ToolOutcome {
+        text: format!("Deleted page \"{name}\"."),
+        structured: Some(json!({ "pages": ws.dashboard.names(), "revision": ws.revision })),
+        ..Default::default()
+    })
+}
+
+fn create_measure(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
+    use crate::dataset::{Measure, MeasureExpr};
+    use crate::query::Agg;
+    let name = arg_str(args, "name")?;
+    let table = arg_str(args, "table")?;
+    let field = resolve_field(&arg_str(args, "column")?, ws.ds())?;
+    let agg = match args
+        .get("agg")
+        .and_then(|v| v.as_str())
+        .unwrap_or("sum")
+        .to_lowercase()
+        .as_str()
+    {
+        "sum" => Agg::Sum,
+        "avg" | "average" => Agg::Avg,
+        "min" => Agg::Min,
+        "max" => Agg::Max,
+        "count" => Agg::Count,
+        "count_distinct" | "distinct" => Agg::CountDistinct,
+        "median" => Agg::Median,
+        other => return Err(format!("unknown aggregation {other:?}")),
+    };
+    let numeric = ws
+        .ds()
+        .column(&field)
+        .map(|c| c.data_type.is_numeric())
+        .unwrap_or(false);
+    if !numeric && !matches!(agg, Agg::Count | Agg::CountDistinct) {
+        return Err(format!(
+            "{} is not numeric; use count or count_distinct",
+            field.query_ref()
+        ));
+    }
+    let qualified = if name.contains('.') {
+        name.clone()
+    } else {
+        format!("{table}.{name}")
+    };
+    if ws.ds().measure(&qualified).is_some() {
+        return Err(format!("a measure named {qualified} already exists"));
+    }
+    let expr = match agg {
+        Agg::Sum => MeasureExpr::Sum {
+            field: field.clone(),
+        },
+        Agg::Avg => MeasureExpr::Avg {
+            field: field.clone(),
+        },
+        Agg::Min => MeasureExpr::Min {
+            field: field.clone(),
+        },
+        Agg::Max => MeasureExpr::Max {
+            field: field.clone(),
+        },
+        Agg::Count => MeasureExpr::Count {
+            field: field.clone(),
+        },
+        Agg::CountDistinct => MeasureExpr::CountDistinct {
+            field: field.clone(),
+        },
+        Agg::Median => MeasureExpr::Median {
+            field: field.clone(),
+        },
+    };
+    let format = args
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            Some(match agg {
+                Agg::Count | Agg::CountDistinct => "#,0".to_string(),
+                _ if numeric => "#,0.00".to_string(),
+                _ => "#,0".to_string(),
+            })
+        });
+    let measure = Measure {
+        name: qualified.clone(),
+        description: Some(format!("{} of {}", agg.label(), field.query_ref())),
+        format,
+        expr,
+    };
+    ws.apply(
+        actor,
+        "graphcraft_create_measure",
+        format!("Created measure {qualified}"),
+        None,
+        |w| {
+            w.datasets[w.active_dataset].measures.push(measure.clone());
+            Ok(())
+        },
+    )?;
+    Ok(ToolOutcome {
+        text: format!(
+            "Created measure {qualified} ({} of {}). It is now in the field list.",
+            agg.label(),
+            field.column
+        ),
+        structured: Some(json!({
+            "measure": qualified,
+            "revision": ws.revision
+        })),
+        ..Default::default()
+    })
+}
+
 fn load_csv(ws: &mut Workspace, args: &J, actor: &str) -> Result<ToolOutcome, String> {
     let path = PathBuf::from(arg_str(args, "path")?);
     let name = args
@@ -1614,6 +2188,124 @@ mod tests {
         .unwrap();
         let png = out.png.unwrap();
         assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn page_filters_and_visual_filters_via_tools() {
+        let mut ws = Workspace::demo();
+        let before = ws
+            .view_map()
+            .get("v4")
+            .and_then(|dv| dv.series.first())
+            .and_then(|s| {
+                s.values
+                    .iter()
+                    .filter_map(|v| v.as_f64())
+                    .sum::<f64>()
+                    .into()
+            })
+            .unwrap();
+        let out = call(
+            &mut ws,
+            "graphcraft_set_page_filter",
+            &json!({"field":"Territory.Continent","values":["Europe"]}),
+            "agent",
+        )
+        .unwrap();
+        assert!(out.text.contains("Page filtered"));
+        let after = ws
+            .view_map()
+            .get("v4")
+            .and_then(|dv| dv.series.first())
+            .and_then(|s| {
+                s.values
+                    .iter()
+                    .filter_map(|v| v.as_f64())
+                    .sum::<f64>()
+                    .into()
+            })
+            .unwrap();
+        assert!(after < before);
+
+        let out = call(
+            &mut ws,
+            "graphcraft_set_visual_filter",
+            &json!({"visual_id":"v4","field":"Territory.Country","values":["Germany","France"]}),
+            "agent",
+        )
+        .unwrap();
+        assert!(out.text.contains("Filtered v4"));
+        call(
+            &mut ws,
+            "graphcraft_clear_filters",
+            &json!({"scope":"all"}),
+            "agent",
+        )
+        .unwrap();
+        assert!(ws.dashboard.filters.is_empty());
+        assert!(ws.dashboard.get("v4").unwrap().filters.is_empty());
+    }
+
+    #[test]
+    fn create_measure_tool_adds_to_the_model() {
+        let mut ws = Workspace::demo();
+        let out = call(
+            &mut ws,
+            "graphcraft_create_measure",
+            &json!({
+                "name":"Average Line Item",
+                "table":"Sales",
+                "column":"Sales.Total Sales",
+                "agg":"avg"
+            }),
+            "agent",
+        )
+        .unwrap();
+        assert!(out.text.contains("Sales.Average Line Item"));
+        assert!(ws.ds().measure("Sales.Average Line Item").is_some());
+        let dv = crate::query::execute(
+            ws.ds(),
+            &crate::query::Query {
+                values: vec![crate::query::MeasureRef::Named(
+                    "Sales.Average Line Item".into(),
+                )],
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert!(dv.series[0].values[0].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn add_page_tool_switches_pages() {
+        let mut ws = Workspace::demo();
+        let out = call(
+            &mut ws,
+            "graphcraft_add_page",
+            &json!({"name":"Details"}),
+            "agent",
+        )
+        .unwrap();
+        assert!(out.text.contains("Details"));
+        assert_eq!(ws.dashboard.items.len(), 2);
+        assert_eq!(ws.dashboard.active, 1);
+        assert_eq!(ws.dashboard.name, "Details");
+        let out = call(&mut ws, "graphcraft_set_page", &json!({"index":0}), "agent").unwrap();
+        assert!(out.text.contains("Sales overview"));
+        assert_eq!(ws.dashboard.active, 0);
+        assert_eq!(
+            call(
+                &mut ws,
+                "graphcraft_delete_page",
+                &json!({"index":1}),
+                "agent"
+            )
+            .unwrap()
+            .text
+            .contains("Deleted"),
+            true
+        );
     }
 
     #[test]

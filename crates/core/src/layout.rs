@@ -39,7 +39,10 @@ pub fn build_visual(visual: &Visual, dv: &DataView, theme: &Theme, w: f32, h: f3
     scene.text_color = theme.text.clone();
     scene.muted_color = theme.muted.clone();
 
-    let title_h = if visual.format.show_title && !visual.title.is_empty() {
+    let title_h = if visual.kind != VisualKind::Text
+        && visual.format.show_title
+        && !visual.title.is_empty()
+    {
         TITLE_H
     } else {
         0.0
@@ -78,6 +81,7 @@ pub fn build_visual(visual: &Visual, dv: &DataView, theme: &Theme, w: f32, h: f3
         VisualKind::Table => table(&mut scene, visual, dv, theme, body),
         VisualKind::Kpi => kpi(&mut scene, visual, dv, theme, body, true),
         VisualKind::Card => kpi(&mut scene, visual, dv, theme, body, false),
+        VisualKind::Text => text_box(&mut scene, visual, theme, body),
     }
     scene
 }
@@ -1541,6 +1545,57 @@ fn kpi(scene: &mut Scene, visual: &Visual, dv: &DataView, theme: &Theme, body: R
         label: Some(text),
         extra: vec![],
     });
+}
+
+fn text_box(scene: &mut Scene, visual: &Visual, theme: &Theme, body: Rect) {
+    let text = visual
+        .format
+        .title
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| {
+            if visual.title.is_empty() {
+                "Text box".into()
+            } else {
+                visual.title.clone()
+            }
+        });
+    let size = visual.format.title_size.max(14.0);
+    let line_h = size * 1.45;
+    let max_w = body.w.max(40.0);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        if !current.is_empty() && text_width(&candidate, size) > max_w {
+            lines.push(current.clone());
+            current = word.to_string();
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    let mut y = body.y + size;
+    for line in lines {
+        if y > body.bottom() {
+            break;
+        }
+        scene.push(Item::text(
+            body.x,
+            y,
+            line,
+            size,
+            &theme.text,
+            Anchor::Start,
+        ));
+        y += line_h;
+    }
 }
 
 fn empty_state(scene: &mut Scene, theme: &Theme, area: Rect, message: &str) {

@@ -180,6 +180,7 @@ pub fn audit(
                     });
                 }
             }
+            VisualKind::Text => {}
             VisualKind::Kpi | VisualKind::Card => {
                 if v.kind == VisualKind::Kpi && v.bindings_of(Role::Values).count() < 2 {
                     out.push(Finding {

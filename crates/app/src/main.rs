@@ -1,6 +1,7 @@
 //! GraphCraft entry point: desktop app, MCP server, and headless tools.
 
 mod app;
+mod icons;
 mod paint;
 mod ui;
 
@@ -73,10 +74,19 @@ fn run_gui(args: &[String]) {
         }
     }
     if !tcp.is_empty() {
-        eprintln!("GraphCraft MCP: tcp {tcp} · http {http} (POST /mcp)");
+        eprintln!("GraphCraft MCP: tcp {tcp} Â· http {http} (POST /mcp)");
     }
+    let copilot = args.iter().any(|a| a == "--copilot");
+    let selected = flag(args, "--select");
     gpui::Application::new().run(move |cx| {
-        app::open_window(ws, tcp, http, cx);
+        app::open_window(
+            ws.clone(),
+            tcp.clone(),
+            http.clone(),
+            copilot,
+            selected.clone(),
+            cx,
+        );
         cx.on_window_closed(|cx| cx.quit()).detach();
     });
 }
