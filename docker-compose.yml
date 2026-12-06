@@ -1,0 +1,22 @@
+services:
+  studio:
+    build: .
+    ports:
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - ./graphcraft-workspace:/data
+    environment:
+      - GRAPHCRAFT_AUTH=${GRAPHCRAFT_AUTH:-local}
+      - GRAPHCRAFT_ADMIN_EMAIL=${GRAPHCRAFT_ADMIN_EMAIL:-}
+      - GRAPHCRAFT_PUBLIC_URL=${GRAPHCRAFT_PUBLIC_URL:-}
+      - GRAPHCRAFT_COOKIE_SECURE=${GRAPHCRAFT_COOKIE_SECURE:-false}
+      # Optional: keys can also be saved from the Agent page.
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OKTA_CLIENT_SECRET=${OKTA_CLIENT_SECRET:-}
+      - AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+    restart: unless-stopped

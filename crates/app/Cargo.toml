@@ -8,6 +8,7 @@ description = "GraphCraft desktop app (GPUI) and CLI"
 [dependencies]
 graphcraft-core = { path = "../core" }
 graphcraft-mcp = { path = "../mcp" }
+graphcraft-studio = { path = "../studio" }
 gpui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -1,0 +1,49 @@
+GraphCraft Studio is installed as {{ include "graphcraft.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.ingress.enabled }}
+Open the platform at:
+{{- $scheme := "http" }}
+{{- if .Values.ingress.tls }}{{ $scheme = "https" }}{{ end }}
+{{- range .Values.ingress.hosts }}
+  {{ $scheme }}://{{ .host }}/
+{{- end }}
+{{- else }}
+The Service is ClusterIP only. For local access:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "graphcraft.fullname" . }} 8790:{{ .Values.service.port }}
+Then open http://127.0.0.1:8790/
+{{- end }}
+
+Auth mode: {{ .Values.auth.mode }}
+{{- if eq .Values.auth.mode "oidc" }}
+
+OIDC checklist:
+  - Register this redirect URI with every provider: <base>/auth/callback
+  - Set GRAPHCRAFT_COOKIE_SECURE=true whenever the base URL is HTTPS.
+  - Bootstrap admin: {{ .Values.auth.adminEmail | default "<GRAPHCRAFT_ADMIN_EMAIL is empty>" }}
+  - Provider client secrets are read from the env var named by each provider's
+    client_secret_env (for example OKTA_CLIENT_SECRET). They must come from
+    existingSecret or extraEnv secretKeyRef, not from values.
+{{- else }}
+
+You are running auth mode "local": every request is the Local operator with
+admin on all workspaces. Do not expose this instance outside a trusted network.
+{{- end }}
+
+Storage:
+{{- if .Values.persistence.enabled }}
+  PVC: {{ include "graphcraft.persistenceClaimName" . }} ({{ .Values.persistence.size }})
+  Mounted at /data, containing platform.json, jobs.json, workspaces/,
+  plugins/ and backups/.
+{{- else }}
+  persistence.enabled=false: /data is an emptyDir and is lost when the pod is
+  deleted. Use this only for throwaway demos.
+{{- end }}
+
+IMPORTANT - single writer:
+  GraphCraft's filesystem backend is single-writer. Keep replicaCount=1 and
+  strategy=Recreate. Back up /data with a volume snapshot or by scaling to 0
+  before copying. See docs/self-hosting-platform.md.
+
+IMPORTANT - plugins:
+  Anything in /data/plugins executes as trusted local code inside this
+  container. Install only code you have reviewed; there is no sandbox yet.

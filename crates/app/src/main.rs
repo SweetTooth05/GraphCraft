@@ -15,6 +15,7 @@ fn main() {
     match args.first().map(|s| s.as_str()) {
         Some("mcp") => cmd_mcp(&args[1..]),
         Some("serve") => cmd_serve(&args[1..]),
+        Some("studio") => cmd_studio(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("demo") => cmd_demo(&args[1..]),
         Some("tools") => cmd_tools(),
@@ -31,6 +32,7 @@ fn print_help() {
          USAGE\n  graphcraft [--project FILE] [--no-mcp]     open the desktop app\n  \
          graphcraft mcp [--project FILE]               MCP server on stdio\n  \
          graphcraft serve [--port N] [--project FILE]  MCP over TCP + HTTP, headless\n  \
+         graphcraft studio [--root DIR] [--port N] [--open]\n                                                OIDC/RBAC platform: lakehouse, streams, pipelines, jobs, plugins, agent\n  \
          graphcraft render --out FILE [--visual ID]    render a PNG/JSON from a project\n  \
          graphcraft demo --out FILE                    write the demo workspace JSON\n  \
          graphcraft tools                              print the MCP tool schema\n  \
@@ -123,6 +125,36 @@ fn cmd_serve(args: &[String]) {
     }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+fn cmd_studio(args: &[String]) {
+    let root = flag(args, "--root").unwrap_or_else(|| "graphcraft-workspace".into());
+    let host = flag(args, "--host").unwrap_or_else(|| "127.0.0.1".into());
+    let port = flag(args, "--port")
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(8790);
+    let open = args.iter().any(|a| a == "--open");
+    if open {
+        let url = format!("http://{host}:{port}");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            #[cfg(target_os = "windows")]
+            let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("open").arg(&url).spawn();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+        });
+    }
+    let options = graphcraft_studio::ServeOptions {
+        root: PathBuf::from(root),
+        host,
+        port,
+    };
+    if let Err(e) = graphcraft_studio::serve(options) {
+        eprintln!("graphcraft studio: {e}");
+        std::process::exit(1);
     }
 }
 

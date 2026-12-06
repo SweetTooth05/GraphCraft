@@ -21,12 +21,171 @@ typings, the real D3 axis implementation and theme cascade).
 
 ---
 
+## GraphCraft Platform: self-hosted, agent-native, extensible
+
+Fabric is four products wearing one shell: a lake, a real-time hub, pipelines,
+and Power BI. GraphCraft now ships all four locally, with an agent that can
+operate every one of them through the same typed tools the UI uses.
+
+```powershell
+cargo run -p graphcraft -- studio --root .\workspace --open
+```
+
+`studio` starts one process on `127.0.0.1:8790` and serves a web workspace:
+
+| Fabric concept | GraphCraft Studio |
+|---|---|
+| OneLake | `warehouse/<db>/<table>/` — **real Delta Lake**: Parquet data files plus `_delta_log` JSON commits, readable by DuckDB, Spark and anything else that speaks Delta |
+| SQL warehouse | a built-in SQL console over the local Delta tables (`SELECT`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, aggregates) |
+| Eventstream | durable JSON event ingestion: WAL before acknowledgement, micro-batch commits into Delta, live tail and counters |
+| Data pipeline | a DAG of individual nodes (source, filter, select, derive, aggregate, join, dedupe, sort, limit, sink); inspect and edit **one node** without regenerating the pipeline |
+| Power BI | the same `graphcraft-core` report model and renderer: pages, field wells, format objects, SVG/PNG |
+| Copilot | bring your own key: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Groq, Mistral, Together, xAI, Ollama/LM Studio, or any OpenAI-compatible endpoint with a custom base URL |
+| Workspace | one platform folder: `workspaces/<id>/warehouse/`, `streams/`, `pipelines/`, `reports/`, `agent.json`, `secrets.json` (0600), plus platform-level `jobs.json`, `plugins/`, `backups/` and `audit.jsonl` |
+
+The agent is not a chat sidebar bolted onto a dashboard. It gets tools for SQL,
+table creation, pipeline node edits, stream ingestion and report authoring, and
+every edit lands in the same store the web UI edits. Keys stay on the machine;
+`agent.json` never contains key material and the API returns masked config.
+
+First run seeds a working Contoso warehouse (4 Delta tables, 3,603 sales line
+items), a `Daily revenue` pipeline with per-node stats, a `live_orders` stream,
+and the two-page Power BI report. Try in the Studio agent:
+
+> Build a pipeline that shows revenue by region for 2024 by day and writes it to
+> sales.region_daily. Then add a column chart of that result to the report.
+
+![Studio home](docs/screenshots/studio-home.png)
+
+| Lakehouse | Editable pipeline |
+|---|---|
+| ![Lakehouse](docs/screenshots/studio-lakehouse.png) | ![Pipelines](docs/screenshots/studio-pipelines.png) |
+| **Streams** | **Reports** |
+| ![Streams](docs/screenshots/studio-streams.png) | ![Reports](docs/screenshots/studio-reports.png) |
+
+Every node opens into its own editor. The agent edits the same node object with
+`pipeline_update_node`, so “change this filter to Europe” never regenerates the
+graph:
+
+![Pipeline node inspector](docs/screenshots/studio-pipeline-node.png)
+
+![Agent settings](docs/screenshots/studio-agent.png)
+
+### Studio API
+
+The web app is a client of a small, documented HTTP API — so scripts and other
+agents can use the workspace without the UI. See
+[docs/fabric-architecture.md](docs/fabric-architecture.md) for the full contract.
+Highlights:
+
+```
+POST /api/lake/query              { "sql": "SELECT ..." }
+POST /api/streams/{name}/events   { "events": [ { ... } ] }
+POST /api/pipelines/{id}/run
+PATCH /api/pipelines/{id}/nodes/{node}  { "config": { ... } }
+POST /api/agent/chat              { "message": "...", "history": [...] }
+```
+
+### Self-hosting
+
+`graphcraft-studio` is a headless binary (no GPUI) and the repo ships a
+`Dockerfile` that serves the workspace from `/data`:
+
+```powershell
+cargo run -p graphcraft-studio -- --root .\workspace --port 8790
+docker build -t graphcraft-studio . ; docker run -p 8790:8790 -v ${PWD}/workspace:/data graphcraft-studio
+```
+
+It binds loopback by default. In `local` mode it seeds a developer workspace and
+signs every request in as the local admin. Set `GRAPHCRAFT_AUTH=oidc` (or
+`auth.mode` in `platform.json`) to turn on Okta, Microsoft Entra or Google
+Identity, workspace-scoped RBAC, member administration, the durable job queue,
+audit and plugins. Use TLS at the proxy and set
+`GRAPHCRAFT_COOKIE_SECURE=true`.
+
+### Identity, workspaces and RBAC
+
+Start the server once to create the platform root, then copy
+`platform.example.json` to `<root>/platform.json`, set the issuer/client ids, and
+put client secrets in environment variables (`OKTA_CLIENT_SECRET`,
+`AZURE_CLIENT_SECRET`, `GOOGLE_CLIENT_SECRET`). The login screen uses OIDC
+discovery, Authorization Code + PKCE, ID-token signature/issuer/audience/nonce
+validation and a server-side session cookie. Group claims map to roles; the
+first bootstrap admin is `GRAPHCRAFT_ADMIN_EMAIL`.
+
+Roles are per workspace: **admin** (manage members/plugins/platform, write, run,
+agent), **editor** (write/run/agent), **operator** (run/agent, read-only data)
+and **viewer** (read only). Workspaces live under `workspaces/<id>/`, with
+separate lakehouse, pipelines, streams, reports, agent config and audit log.
+Every request is checked before it reaches the existing Studio router.
+
+```
+GET  /api/auth/me
+GET  /auth/login?provider=okta&next=/
+GET  /auth/callback
+POST /api/platform/select-workspace   { "workspace": "finance" }
+GET  /api/platform/members
+POST /api/platform/members            { "email, subject, name, workspace, role" }
+```
+
+![Single sign-on](docs/screenshots/studio-login.png)
+
+![Members](docs/screenshots/studio-members.png)
+
+### Plugins that agents can build
+
+Extensions are out-of-process JSON-RPC programs, not dynamic libraries. A plugin
+is a directory with a strict `manifest.json` and an entrypoint; the host starts
+one process per call, passes only declared secrets and a workspace context, and
+enforces a timeout. Every enabled plugin contributes an agent tool named
+`plugin__<id>__<tool>`.
+
+The Studio agent has `plugin_guide`, `plugin_scaffold`, `plugin_write_file`,
+`plugin_install` and `plugin_enable`. A user can ask “build me a connector for
+SAP OData”; the agent reads the guide, scaffolds a Python plugin, writes it,
+installs it and calls `ping`. The same instructions ship as a reusable skill at
+[`skills/graphcraft-plugin-builder/SKILL.md`](skills/graphcraft-plugin-builder/SKILL.md),
+with the full specification in [`crates/plugins/GUIDE.md`](crates/plugins/GUIDE.md).
+
+![Plugins](docs/screenshots/studio-plugins.png)
+
+Plugins are trusted local code today. Capabilities such as `network`,
+`lake.write` and `secrets:<name>` are declared, shown in the UI and audited, but
+process sandboxing is the next hardening step. Install only plugins the user
+asked for.
+
+### Jobs, audit, lineage and backups
+
+Pipeline runs can be queued in a durable JSON-backed queue (`jobs.json`), claimed
+by a background worker, retried and inspected. Every mutating request, auth event
+and plugin lifecycle action is appended to `workspaces/<id>/audit.jsonl`.
+`/api/lineage` derives table edges from pipeline source/sink nodes, `/metrics`
+exports Prometheus counters/gauges, and `/api/platform/backup` copies a workspace
+to `backups/`.
+
+![Jobs](docs/screenshots/studio-jobs.png)
+![Audit](docs/screenshots/studio-audit.png)
+
+### Kubernetes
+
+```powershell
+helm install graphcraft .\charts\graphcraft -f .\charts\graphcraft\values.yaml
+```
+
+The chart runs one writer with a ReadWriteOnce PVC, probes `/api/health`, and
+takes OIDC client secrets from an existing Secret. See
+[docs/self-hosting-platform.md](docs/self-hosting-platform.md) and
+[docs/platform-architecture.md](docs/platform-architecture.md).
+
+---
+
 ## Quick start
 
 ```powershell
 cargo run -p graphcraft                 # desktop app, demo dashboard
+cargo run -p graphcraft -- studio       # local Fabric workspace + web UI
 cargo run -p graphcraft -- tools        # print the MCP tool manifest
-cargo test --workspace                  # 87 tests
+cargo test --workspace                  # all tests
 ```
 
 > On this machine the MSVC C++ workload is absent, so builds use
@@ -213,6 +372,14 @@ Its output: ![agent-run](docs/agent-run/agent-chart.png)
 crates/core     model + query engine + scene layout + audit + SVG/PNG + tools
 crates/mcp      JSON-RPC server, stdio / TCP / HTTP transports
 crates/app      GPUI shell (ribbon, rail, panes, canvas), icons, CLI
+crates/lake     Delta Lake storage, catalog, SQL and expression engine
+crates/streams  durable event WAL + micro-batch ingestion into Delta
+crates/pipelines inspectable DAG nodes, execution and NL fallback planner
+crates/agent    provider adapters (OpenAI/Anthropic/Gemini-compatible) + agent loop
+crates/auth     OIDC discovery/PKCE/JWKS, sessions and workspace RBAC
+crates/plugins  manifest, registry, JSON-RPC stdio host and plugin builder guide
+crates/jobs     durable JSON-backed pipeline job queue
+crates/studio   platform server, workspaces, auth/RBAC, audit, jobs, plugins, web app
 ```
 
 **Data** is a star or snowflake schema: typed columns, relationships with
@@ -324,6 +491,7 @@ Copilot's ranking model. See the evidence doc's confidence section.
 
 ```powershell
 graphcraft                        # desktop app (+ MCP on 8787/8788)
+graphcraft studio                 # local Fabric workspace on 127.0.0.1:8790
 graphcraft --copilot --select v4  # open the demo in a specific UI state
 graphcraft mcp                    # MCP over stdio (headless)
 graphcraft serve --port 8787      # MCP over TCP + HTTP, headless
@@ -341,10 +509,23 @@ so an agent can persist and hand back a complete report.
 ## Tests and evidence
 
 ```powershell
-cargo test --workspace
+cargo test --workspace              # 250+ tests across the workspace
+.\scripts\studio-smoke.ps1         # live Studio: SQL, pipeline run, stream commit, SVG
 .\scripts\mcp-smoke.ps1            # real MCP stdio session + PNG artifact
 .\scripts\capture.ps1              # capture the running window (Windows)
 ```
+
+Studio coverage: real Delta create/append/overwrite/reopen, schema JSON, SQL
+projection/filter/group/order/limit and errors, expression evaluation, WAL
+durability across reopen, micro-batch commits, stream schema coercion and
+delete, every pipeline node kind, per-node errors skipping downstream, append
+vs overwrite sinks, NL planning, config masking and secret storage, SSE parsing
+and tool-call reassembly for all three wire protocols, agent tool loop and
+step guard, and the Studio HTTP contract end-to-end. Platform coverage adds OIDC
+URL/PKCE/state/JWKS/JWT validation, the full role/capability matrix, session
+expiry, workspace isolation, multi-claimant job safety and recovery, plugin
+manifest/registry/host/timeout/secret filtering, a real stdio plugin round trip,
+and the local/OIDC login flow against a mock identity provider.
 
 Covered: relationships and joins, grouping/aggregation/ratios, Top N + Others,
 filters, page and visual filter propagation, cross-highlight arrays, pivot of a
@@ -360,6 +541,26 @@ down/up, matrix totals, squarified treemap geometry and undo of model edits.
 
 ## Known limits
 
+- Identity is OIDC (Okta/Entra/Google/generic) with server-side sessions held in
+  memory: a process restart asks users to sign in again. Provider definitions are
+  file/env configuration, not a full IdP admin UI.
+- Plugins are trusted local code. Capabilities are declared, shown and audited,
+  but there is no process sandbox yet. The host is out-of-process and secret/env
+  filtered, not a security boundary.
+- The job queue is durable but single-process; there is no cron trigger yet.
+  Workspace storage is single-writer, so the Helm chart runs one replica with an
+  RWO volume.
+- Row-level security policies, a semantic-model registry and SIEM export are not
+  implemented. Audit is per-workspace JSONL with no rotation. Lineage is derived
+  from pipeline source/sink nodes, not column-level.
+- Entra group overage and Google's missing standard group claim are not resolved;
+  use explicit memberships for those providers.
+- Streams are at-least-once across a crash (WAL + Delta commit). A duplicate
+  batch after a crash is possible; exactly-once needs a distributed transaction.
+- Pipelines run on demand. There is no cron/scheduler in this build.
+- SQL covers a practical single-table subset (plus one equi-join in pipelines),
+  not the full T-SQL surface. Delta log checkpoints and partitioning are not
+  written yet, so very large tables would need compaction.
 - DAX coverage is broad but not complete: no `USERELATIONSHIP`, `CROSSFILTER`,
   `SUMMARIZECOLUMNS`/`ADDCOLUMNS` table construction or calculation groups.
 - Power Query steps are structured operations, not free-form M.
@@ -371,3 +572,5 @@ down/up, matrix totals, squarified treemap geometry and undo of model edits.
   five palettes.
 - The GPUI Windows backend reports physical pixels as the logical viewport at
   non-100% DPI; the app compensates by dividing by the scale factor.
+
+

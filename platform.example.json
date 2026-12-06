@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "auth": {
+    "mode": "oidc",
+    "cookie_secure": true,
+    "session_hours": 12,
+    "bootstrap_admin": "data-platform-admin@company.com",
+    "providers": [
+      {
+        "id": "okta",
+        "label": "Okta",
+        "kind": "okta",
+        "issuer": "https://company.okta.com/oauth2/default",
+        "client_id": "0oa...",
+        "client_secret_env": "OKTA_CLIENT_SECRET",
+        "scopes": ["openid", "profile", "email", "groups"],
+        "admin_group": "graphcraft-admins",
+        "editor_group": "graphcraft-editors"
+      },
+      {
+        "id": "entra",
+        "label": "Microsoft Entra ID",
+        "kind": "azure",
+        "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+        "client_id": "00000000-0000-0000-0000-000000000000",
+        "client_secret_env": "AZURE_CLIENT_SECRET",
+        "scopes": ["openid", "profile", "email"],
+        "admin_group": "GraphCraft-Admins",
+        "editor_group": "GraphCraft-Editors"
+      },
+      {
+        "id": "google",
+        "label": "Google",
+        "kind": "google",
+        "issuer": "https://accounts.google.com",
+        "client_id": "000000000000-...apps.googleusercontent.com",
+        "client_secret_env": "GOOGLE_CLIENT_SECRET",
+        "scopes": ["openid", "profile", "email"],
+        "admin_group": "",
+        "editor_group": ""
+      }
+    ]
+  },
+  "workspaces": [
+    { "id": "contoso", "name": "Contoso Sales", "created_at": 0, "created_by": "bootstrap" }
+  ],
+  "memberships": [
+    {
+      "subject": "data-platform-admin@company.com",
+      "email": "data-platform-admin@company.com",
+      "name": "Platform admin",
+      "workspace": "contoso",
+      "role": "admin",
+      "source": "bootstrap"
+    }
+  ]
+}

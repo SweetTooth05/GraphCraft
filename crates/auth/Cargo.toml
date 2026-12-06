@@ -1,0 +1,22 @@
+[package]
+name = "graphcraft-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OIDC identity, PKCE, sessions and workspace RBAC for GraphCraft"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+ureq = { workspace = true }
+jsonwebtoken = { workspace = true, features = ["rust_crypto"] }
+sha2 = { workspace = true }
+base64 = "0.22"
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rsa = "0.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+tempfile = "3"

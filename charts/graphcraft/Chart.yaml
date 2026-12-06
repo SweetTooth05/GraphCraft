@@ -1,0 +1,12 @@
+apiVersion: v2
+name: graphcraft
+description: GraphCraft Studio - a self-hosted internal data platform with OIDC, workspace RBAC, durable jobs and plugins.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.24.0-0"
+keywords:
+  - graphcraft
+  - data-platform
+  - lakehouse
+  - self-hosted

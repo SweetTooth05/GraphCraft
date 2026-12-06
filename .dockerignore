@@ -1,0 +1,7 @@
+target
+graphcraft-workspace
+.git
+assets
+docs
+*.png
+*.log

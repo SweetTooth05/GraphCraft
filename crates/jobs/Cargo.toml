@@ -1,0 +1,15 @@
+[package]
+name = "graphcraft-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Durable local job queue for GraphCraft pipelines and maintenance"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

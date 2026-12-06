@@ -1,0 +1,86 @@
+{
+  "id": "rest_connector",
+  "name": "REST Connector",
+  "version": "0.1.0",
+  "description": "Fetches a JSON REST endpoint and returns it as GraphCraft columns and rows.",
+  "kind": "connector",
+  "capabilities": [
+    "network"
+  ],
+  "entrypoint": {
+    "command": "python",
+    "args": [
+      "plugin.py"
+    ],
+    "cwd": "."
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "base_url": {
+        "type": "string",
+        "description": "Optional default URL prefix; tools may pass an absolute url instead."
+      },
+      "timeout_seconds": {
+        "type": "number",
+        "default": 20
+      }
+    },
+    "additionalProperties": true
+  },
+  "secret_env": {},
+  "tools": [
+    {
+      "name": "ping",
+      "description": "Health check. Returns the plugin id and echoes the arguments.",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "fetch_json",
+      "description": "Fetch a JSON document over HTTP(S) and return {columns, rows}.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Absolute HTTP(S) URL."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST"
+            ]
+          },
+          "query": {
+            "type": "object",
+            "description": "Query-string parameters.",
+            "additionalProperties": true
+          },
+          "headers": {
+            "type": "object",
+            "description": "Extra request headers.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "json": {
+            "description": "JSON request body; forces POST."
+          },
+          "timeout": {
+            "type": "number",
+            "description": "Seconds, default 20."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": true
+      }
+    }
+  ]
+}

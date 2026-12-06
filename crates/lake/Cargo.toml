@@ -1,0 +1,19 @@
+[package]
+name = "graphcraft-lake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Self-hosted Delta Lake warehouse, SQL query engine and expression evaluator for GraphCraft"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+parquet = { workspace = true }
+sqlparser = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

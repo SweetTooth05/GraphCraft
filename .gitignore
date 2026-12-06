@@ -1,4 +1,7 @@
 ﻿/target
 *.log
+graphcraft-workspace/
+workspace/
+plugin-secrets.json
 .DS_Store
 

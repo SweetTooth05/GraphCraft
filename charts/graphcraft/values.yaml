@@ -1,0 +1,208 @@
+# Default values for the GraphCraft Studio chart.
+#
+# SINGLE-WRITER WARNING
+# GraphCraft Studio keeps platform state (platform.json, jobs.json, workspace
+# data and audit logs) on a local filesystem under --root. The backend is not
+# safe for concurrent writers. Keep replicaCount at 1, keep a ReadWriteOnce
+# PVC, and use the Recreate deployment strategy. See docs/self-hosting-platform.md
+# for the scale-out path.
+
+# GraphCraft Studio is a single-writer application today. Do not raise this
+# while persistence.enabled is true: the chart refuses to render.
+replicaCount: 1
+
+image:
+  repository: graphcraft-studio
+  # Defaults to .Chart.AppVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Extra labels applied to every object.
+commonLabels: {}
+
+serviceAccount:
+  create: true
+  # Defaults to the fullname template when empty.
+  name: ""
+  # The application does not call the Kubernetes API.
+  automountServiceAccountToken: false
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# Pod-level security. uid/gid 10001 is used regardless of the image's internal
+# user; fsGroup makes the PVC writable by that group. HostPath volumes and some
+# CSI drivers do not honor fsGroup, in which case pre-chown the volume to
+# 10001:10001.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security. The root filesystem is read-only; /data and /tmp
+# are the only writable mounts.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+containerPort: 8790
+terminationGracePeriodSeconds: 30
+
+# Application configuration, rendered as environment variables.
+auth:
+  # local: every request is the Local operator with admin on all workspaces
+  #        (development only). oidc: require an identity provider.
+  mode: local
+  # Email that is auto-provisioned as platform/workspace admin on first login,
+  # and receives admin when a provider maps no group. Required for a usable
+  # OIDC bootstrap.
+  adminEmail: ""
+  # Must be true whenever the platform is served over HTTPS. The gc_session
+  # cookie is HttpOnly/SameSite=Lax and only gets the Secure attribute when
+  # this is true.
+  cookieSecure: false
+
+# Plain, non-secret environment variables as a name -> value map. A list of
+# full Kubernetes EnvVar objects is also accepted when you need valueFrom;
+# provider secrets should still use existingSecret or extraEnv.
+# Example:
+#   env:
+#     RUST_LOG: info
+env: {}
+
+# Additional environment variables as full Kubernetes EnvVar objects. Use this
+# for provider client secrets via secretKeyRef; never put secret values in
+# this file.
+# Example:
+#   extraEnv:
+#     - name: OKTA_CLIENT_SECRET
+#       valueFrom:
+#         secretKeyRef:
+#           name: graphcraft-oidc
+#           key: okta-client-secret
+extraEnv: []
+
+# Additional envFrom sources (ConfigMap/Secret references).
+extraEnvFrom: []
+
+# Name of an existing Secret whose keys are imported with envFrom. This is the
+# recommended way to supply provider secrets. Keys become environment variable
+# names, for example OKTA_CLIENT_SECRET, AZURE_CLIENT_SECRET,
+# GOOGLE_CLIENT_SECRET and the model-provider API keys.
+existingSecret: ""
+
+# Chart-managed Secret for labs only. Prefer existingSecret or external-secrets.
+# Anything written here ends up in Helm release storage, so do not commit real
+# credentials. When existingSecret is set, this is ignored.
+secret:
+  create: false
+  # Defaults to the fullname template when empty.
+  name: ""
+  annotations: {}
+  stringData: {}
+  data: {}
+
+service:
+  type: ClusterIP
+  port: 8790
+  annotations: {}
+
+# The OIDC callback is <base>/auth/callback and the app is served from the root
+# path. Route "/" to the service; do not add path-based rewrites.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: graphcraft.internal
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # - secretName: graphcraft-tls
+  #   hosts:
+  #     - graphcraft.internal
+
+persistence:
+  enabled: true
+  # Use a pre-created PVC instead of the chart-managed one.
+  existingClaim: ""
+  # Empty uses the cluster default StorageClass.
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 20Gi
+  # Keep the PVC when `helm uninstall` runs (helm.sh/resource-policy: keep).
+  # Set false only for disposable demos.
+  keepOnUninstall: true
+  annotations: {}
+  # Optional PV selector.
+  selector: {}
+
+# Probes hit the unauthenticated /api/health endpoint.
+probes:
+  startup:
+    enabled: true
+    httpGet:
+      path: /api/health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  readiness:
+    enabled: true
+    httpGet:
+      path: /api/health
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+  liveness:
+    enabled: true
+    httpGet:
+      path: /api/health
+      port: http
+    initialDelaySeconds: 20
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+    successThreshold: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    # No CPU limit by default; CPU throttling hurts bursty pipeline/agent work.
+    memory: 1Gi
+
+# Recreate is required: an RWO volume cannot be attached to a new pod while the
+# old one still runs, and two writers would corrupt the JSON state files.
+strategy:
+  type: Recreate
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Extra arguments appended to the fixed --root/--host/--port flags.
+extraArgs: []
